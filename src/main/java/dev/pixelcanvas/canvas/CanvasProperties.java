@@ -12,11 +12,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param replay how far back a new client is sent the pixels again, to fill what a cached snapshot
  * misses
  * @param startupTimeout how long a starting node may take to read the log
+ * @param historyChunkSize pixels per chunk of the history
  * @param sendQueueFrames how many frames may queue up for one client before it is dropped
  */
 @ConfigurationProperties("canvas")
 public record CanvasProperties(String keyPrefix, int width, int height, Duration cooldown, Duration snapshotMaxAge,
-		Duration replay, Duration startupTimeout, int sendQueueFrames) {
+		Duration replay, Duration startupTimeout, int historyChunkSize,
+		int sendQueueFrames) {
 
 	/** An update has 20 bits for the position of a pixel. */
 	private static final int MAX_PIXELS = 1 << 20;

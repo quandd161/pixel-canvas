@@ -15,3 +15,15 @@ footer { bottom: 12px; }
 #palette { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
 #palette button { width: 28px; height: 28px; padding: 0; border: 1px solid #0006; border-radius: 4px; cursor: pointer; }
 #palette button[aria-checked="true"] { outline: 2px solid #fff; outline-offset: 1px; }
+header button, #history button {
+  padding: 4px 12px; font: inherit; color: inherit; background: #3b414b; border: 1px solid #555d6b;
+  border-radius: 6px; cursor: pointer;
+}
+header button:disabled { cursor: progress; color: #aeb6c2; }
+button:focus-visible, input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#history { display: none; }
+#history-position { width: min(420px, 60vw); accent-color: #00d3dd; }
+#history-time { min-width: 150px; text-align: center; font-variant-numeric: tabular-nums; }
+.playback #history { display: flex; }
+.playback #painting, .playback #history-open { display: none; }
+.playback #viewport { cursor: grab; }

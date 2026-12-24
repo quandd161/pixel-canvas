@@ -41,6 +41,7 @@ canvas:
   replay: 10s
   checkpoint-interval: 5s
   startup-timeout: 2m
+  history-chunk-size: 100000
   flush-interval: 100ms # everything painted in this time goes out as one frame
   send-queue-frames: 50 # about 5 seconds behind at one frame per flush
 

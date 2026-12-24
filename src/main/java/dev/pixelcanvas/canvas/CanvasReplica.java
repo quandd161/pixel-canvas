@@ -70,6 +70,11 @@ public class CanvasReplica implements SmartLifecycle {
 		return pixels.clone();
 	}
 
+	/** How many pixels this node has read from the log. */
+	synchronized long logLength() {
+		return nextOffset;
+	}
+
 	@Override
 	public void start() {
 		long started = System.nanoTime();

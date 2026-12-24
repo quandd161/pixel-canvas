@@ -5,7 +5,11 @@ const PALETTE = [
   '#ffffff', '#e4e4e4', '#888888', '#222222', '#ffa7d1', '#e50000', '#e59500', '#a06a42',
   '#e5d900', '#94e044', '#02be01', '#00d3dd', '#0083c7', '#0000ea', '#cf6ee4', '#820080',
 ];
-const RGBA = PALETTE.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+// As little-endian 32-bit numbers: alpha, blue, green, red.
+const RGBA = PALETTE.map((hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return (255 << 24 | b << 16 | g << 8 | r) >>> 0;
+});
 
 const $ = (id) => document.getElementById(id);
 const viewport = $('viewport');
@@ -22,13 +26,25 @@ let readyAt = 0;
 
 // ---- Canvas state ----
 
-let image = null;
+let image = null; // the live canvas
 let pending = null; // frames that arrive while the snapshot is loading; null once it is applied
 let dirty = false;
 
-function setPixel(index, c) {
-  const [r, g, b] = RGBA[c];
-  image.data.set([r, g, b, 255], index * 4);
+// An ImageData for the browser and the same memory as one 32-bit number per pixel, which is faster.
+function newImage() {
+  const data = ctx.createImageData(width, height);
+  const pixels = new Uint32Array(data.data.buffer);
+  pixels.fill(RGBA[0]);
+  return { data, pixels };
+}
+
+function scheduleDraw() {
+  if (dirty) return;
+  dirty = true;
+  requestAnimationFrame(() => {
+    dirty = false;
+    ctx.putImageData((playback ?? { image }).image.data, 0, 0); // playback: see history.js
+  });
 }
 
 // 3 bytes per pixel: 20 bits position, 4 bits colour. The server sends the writes to one pixel in
@@ -36,15 +52,9 @@ function setPixel(index, c) {
 function applyFrame(frame) {
   for (let i = 0; i < frame.length; i += 3) {
     const packed = frame[i] << 16 | frame[i + 1] << 8 | frame[i + 2];
-    setPixel(packed >> 4, packed & 15);
+    image.pixels[packed >> 4] = RGBA[packed & 15];
   }
-  if (!dirty) {
-    dirty = true;
-    requestAnimationFrame(() => {
-      dirty = false;
-      ctx.putImageData(image, 0, 0);
-    });
-  }
+  if (!playback) scheduleDraw();
 }
 
 async function loadSnapshot(forSocket) {
@@ -52,11 +62,11 @@ async function loadSnapshot(forSocket) {
   if (!response.ok) throw new Error(`snapshot: HTTP ${response.status}`);
   const packed = new Uint8Array(await response.arrayBuffer());
   if (socket !== forSocket) return; // reconnected in the meantime
-  image = ctx.createImageData(width, height);
+  image = newImage();
   for (let i = 0; i < width * height; i++) {
-    setPixel(i, i % 2 === 0 ? packed[i >> 1] >> 4 : packed[i >> 1] & 15);
+    image.pixels[i] = RGBA[i % 2 === 0 ? packed[i >> 1] >> 4 : packed[i >> 1] & 15];
   }
-  ctx.putImageData(image, 0, 0);
+  scheduleDraw();
   // The snapshot may come from a cache and miss the last seconds. The first frame repeats those, so
   // nothing is lost. It may also be newer than some of these frames. That corrects itself: whatever
   // is newer in the snapshot also arrives in a later frame.
@@ -194,7 +204,7 @@ viewport.addEventListener('pointermove', (event) => {
 });
 viewport.addEventListener('pointerup', (event) => {
   const pixel = pixelAt(event);
-  if (drag && !drag.moved && pixel) paint(pixel.x, pixel.y);
+  if (drag && !drag.moved && pixel && !playback) paint(pixel.x, pixel.y);
   drag = null;
 });
 viewport.addEventListener('pointercancel', () => { drag = null; });
@@ -215,4 +225,4 @@ PALETTE.forEach((hex, index) => {
   };
   $('palette').append(button);
 });
-connect();
+addEventListener('load', connect); // once history.js is there too

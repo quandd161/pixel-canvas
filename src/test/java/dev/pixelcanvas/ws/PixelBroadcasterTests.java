@@ -130,7 +130,8 @@ class PixelBroadcasterTests {
 
 	private PixelBroadcaster broadcaster(Duration replay) {
 		return new PixelBroadcaster(
-				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, QUEUE_FRAMES), meters);
+				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, 1,
+						QUEUE_FRAMES), meters);
 	}
 
 	/** Connects a client that, like a real session, consumes the buffer of each message it sends. */

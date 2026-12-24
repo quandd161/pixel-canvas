@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong **giai đoạn 4** (độ bền). Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong giai đoạn 4 (độ bền) và phần tua lại lịch sử của **giai đoạn 5**. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -42,6 +42,7 @@ Trình duyệt ──> nginx ────┤           ├
 - **Snapshot được cache 1 giây:** khi nhiều người vào cùng lúc, chỉ khoảng một request mỗi giây tới app. Snapshot cũ có thể thiếu những ô mới nhất, nên ngay sau `hello` node gửi lại các ô của 10 giây gần nhất (`canvas.replay`).
 - **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
 - **Không sai màu khi hai người tô cùng một ô:** mọi node đọc cùng một log theo cùng thứ tự, và WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt.
+- **Tua lại lịch sử:** log được phục vụ theo từng khúc 100.000 ô ở `/api/history/{id}/{khúc}`. Khúc đã đầy không bao giờ đổi, nên được cache vĩnh viễn và chỉ đọc từ Kafka một lần. `id` gồm ID của topic, để cache không trả nhầm lịch sử của một canvas khác. Trình duyệt tải các khúc rồi tự phát lại.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
@@ -84,6 +85,8 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 - Hiếm khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất.
 - Log chỉ có thêm chứ không bớt. Đo được khoảng 12 byte mỗi ô khi ghi theo lô lớn; ghi lẻ thì tốn hơn.
 - Xóa topic Kafka thì phải khởi động lại mọi node.
+- Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
+- Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
 - Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất. Thiếu Redis hoặc Kafka thì vẫn xem được canvas nhưng không tô được.
 - `uid` do trình duyệt tự sinh, nên cooldown chưa chống được bot.
 
@@ -201,6 +204,23 @@ Hiệu năng khi không có sự cố, k6 chung máy, 12 giây:
 | 1000 | 500 | 119 ms | 121 ms |
 | 5000 | 50 | 184 ms | 191 ms |
 
-## Giai đoạn 5
+## Giai đoạn 5: tính năng
 
-Tính năng: tua lại lịch sử bức tranh từ log, heatmap, chống bot.
+### Tua lại lịch sử (xong)
+
+Nút "Xem lại" phát toàn bộ lịch sử trong 20 giây, chia đều theo số ô thay vì theo thời gian, để không phải ngồi chờ những lúc không ai vẽ. Canvas thật vẫn được cập nhật ở phía sau trong lúc xem.
+
+Đo với 5 triệu ô (51 khúc), Chrome chung máy với cụm hai node:
+
+| | Thời gian |
+|:--|---:|
+| Mở lần đầu, mọi khúc đọc từ Kafka | 1,9 giây |
+| Người tiếp theo, mọi khúc lấy từ cache của nginx | 0,24 giây |
+| Tua tới cuối, rồi tua lui về giữa | 22 ms và 7 ms |
+
+Phát tới cuối cho ra canvas giống hệt canvas thật.
+
+### Còn lại
+
+- Heatmap: khu vực nào được tô nhiều nhất.
+- Chống bot.

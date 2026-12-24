@@ -24,7 +24,7 @@ class CheckpointStoreTests {
 	@Test
 	void aSlowNodeCannotReplaceANewerCheckpoint() throws IOException {
 		CheckpointStore store = new CheckpointStore(redis, new CanvasProperties("checkpoint-test", 4, 1, Duration.ZERO,
-				Duration.ZERO, Duration.ZERO, Duration.ZERO, 1));
+				Duration.ZERO, Duration.ZERO, Duration.ZERO, 1, 1));
 		assertThat(store.load().nextOffset()).isZero();
 		byte[] newer = { (byte) 0xF0, 0x0F };
 

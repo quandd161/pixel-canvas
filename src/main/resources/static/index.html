@@ -13,11 +13,19 @@
   <strong>Pixel Canvas</strong>
   <span id="status" role="status">Đang kết nối…</span>
   <span id="position"></span>
+  <button id="history-open" type="button">Xem lại</button>
 </header>
-<footer>
+<footer id="painting">
   <div id="palette" role="radiogroup" aria-label="Màu"></div>
   <span id="hint">Bấm để tô, kéo để di chuyển, lăn chuột để phóng to</span>
 </footer>
+<footer id="history">
+  <button id="history-play" type="button">Phát</button>
+  <input id="history-position" type="range" min="0" value="0" aria-label="Vị trí trong lịch sử">
+  <span id="history-time"></span>
+  <button id="history-close" type="button">Về hiện tại</button>
+</footer>
 <script src="app.js"></script>
+<script src="history.js"></script>
 </body>
 </html>
