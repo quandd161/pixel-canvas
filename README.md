@@ -1,5 +1,7 @@
 # Pixel Canvas
 
+[![CI](https://github.com/quandd161/pixel-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/quandd161/pixel-canvas/actions/workflows/ci.yml)
+
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
 Hiện tại: đã xong cả 7 giai đoạn. Kết quả từng bước nằm ở cuối file.
@@ -115,7 +117,17 @@ CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false \
 loadtest/failover.sh kafka-2 kill       # hoặc pause: treo thay vì chết
 ```
 
-Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log.
+Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log. Script báo lỗi nếu có ô bị mất, hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
+
+## CI
+
+Mỗi lần push lên `main` hoặc mở pull request, GitHub Actions chạy ba việc song song (`.github/workflows/ci.yml`):
+
+- **test:** toàn bộ test, với Redis và Kafka thật qua Testcontainers.
+- **config:** kiểm tra file compose, cảnh báo, dashboard, script và chính workflow.
+- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary rồi giết một broker. Đạt khi không mất ô nào.
+
+CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đổi theo từng lần chạy.
 
 ## Giới hạn đã biết
 

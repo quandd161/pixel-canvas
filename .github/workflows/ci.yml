@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Only the newest commit of a branch matters.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+      - run: ./mvnw --batch-mode --no-transfer-progress verify
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-reports
+          path: target/surefire-reports/
+
+  # Finds typing mistakes within seconds, with clearer messages than a cluster that does not start.
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compose files
+        run: |
+          docker compose --profile cluster --profile monitoring config --quiet
+          docker compose -f compose.yml -f compose.ha.yml --profile cluster --profile monitoring config --quiet
+      - name: Alerts
+        run: >
+          docker run --rm -v "$PWD/monitoring:/monitoring:ro" --entrypoint promtool
+          prom/prometheus:v3.17.0 check rules /monitoring/alerts.yml
+      - name: Dashboard
+        run: jq empty monitoring/grafana/dashboards/*.json
+      - name: Scripts
+        run: shellcheck loadtest/*.sh
+      - name: Workflows
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
+
+  # The tests have one Redis and one Kafka. Whether the cluster survives losing one of several only shows here.
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_FILE: compose.yml:compose.ha.yml
+      COMPOSE_PROFILES: cluster,monitoring
+      CANVAS_KEYPREFIX: loadtest
+      CANVAS_COOLDOWN: 1s
+      CANVAS_LIMITS_PERIP: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+      - run: ./mvnw --batch-mode --no-transfer-progress package -DskipTests
+      - name: Start the cluster
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Lose the Redis primary
+        run: loadtest/failover.sh redis kill
+      - name: Lose a Kafka broker
+        run: loadtest/failover.sh kafka kill
+      - name: Logs
+        if: failure()
+        run: docker compose ps --all; docker compose logs --tail 200
