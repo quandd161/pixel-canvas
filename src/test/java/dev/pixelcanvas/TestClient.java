@@ -1,5 +1,8 @@
 package dev.pixelcanvas;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -16,18 +19,20 @@ import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 /** A real WebSocket client that keeps everything it receives. */
 class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 
 	static final int WIDTH = 1000;
 
+	record Pixel(int x, int y, int color) {
+	}
+
 	private static final JsonMapper json = new JsonMapper();
 
 	private final BlockingQueue<String> messages = new LinkedBlockingQueue<>();
 
-	private final BlockingQueue<Integer> pixels = new LinkedBlockingQueue<>();
+	private final BlockingQueue<Pixel> pixels = new LinkedBlockingQueue<>();
 
 	final BlockingQueue<CloseStatus> closed = new LinkedBlockingQueue<>();
 
@@ -57,17 +62,19 @@ class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 		return json.readTree(text);
 	}
 
-	/** Waits for a pixel and skips the ones painted by other tests. */
 	void awaitPixel(int x, int y, int color) throws Exception {
-		int expected = (y * WIDTH + x) << 4 | color;
+		awaitPixels(new Pixel(x, y, color));
+	}
+
+	/** Waits for all of these pixels, in any order, and skips the ones painted by other tests. */
+	void awaitPixels(Pixel... expected) throws Exception {
+		Set<Pixel> missing = new HashSet<>(List.of(expected));
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-		while (System.nanoTime() < deadline) {
-			Integer packed = pixels.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-			if (packed != null && packed == expected) {
-				return;
-			}
+		while (!missing.isEmpty()) {
+			Pixel pixel = pixels.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+			assertThat(pixel).as("within 5s: %s", missing).isNotNull();
+			missing.remove(pixel);
 		}
-		fail("no pixel (%d, %d) with colour %d within 5s", x, y, color);
 	}
 
 	@Override
@@ -79,7 +86,9 @@ class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 	protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
 		var frame = message.getPayload();
 		while (frame.hasRemaining()) {
-			pixels.add((frame.get() & 0xFF) << 16 | (frame.get() & 0xFF) << 8 | frame.get() & 0xFF);
+			int packed = (frame.get() & 0xFF) << 16 | (frame.get() & 0xFF) << 8 | frame.get() & 0xFF;
+			int index = packed >> 4;
+			pixels.add(new Pixel(index % WIDTH, index / WIDTH, packed & 0xF));
 		}
 	}
 

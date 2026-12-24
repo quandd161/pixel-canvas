@@ -1,7 +1,10 @@
 package dev.pixelcanvas.ws;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,9 +38,20 @@ class PixelBroadcaster implements PixelListener {
 
 	static final int BYTES_PER_PIXEL = 3;
 
+	private record SentFrame(long nanoTime, byte[] bytes) {
+	}
+
 	private final Map<String, CanvasClient> clients = new ConcurrentHashMap<>();
 
-	private final Object lock = new Object();
+	/** Makes registering a client and sending a frame exclude each other. */
+	private final Object sendLock = new Object();
+
+	/** The frames of the last {@code replay} period, oldest first. Guarded by sendLock. */
+	private final Deque<SentFrame> recent = new ArrayDeque<>();
+
+	private final long replayNanos;
+
+	private final Object waitingLock = new Object();
 
 	private List<PixelEvent> waiting = new ArrayList<>();
 
@@ -53,6 +67,7 @@ class PixelBroadcaster implements PixelListener {
 	private final Counter dropped;
 
 	PixelBroadcaster(CanvasProperties properties, MeterRegistry meters) {
+		this.replayNanos = properties.replay().toNanos();
 		this.queueFrames = properties.sendQueueFrames();
 		this.sentSeq = new long[properties.pixels()];
 		this.pixelsPerFrame = meters.summary("canvas.frame.pixels");
@@ -61,13 +76,22 @@ class PixelBroadcaster implements PixelListener {
 		meters.gaugeMapSize("canvas.clients", List.of(), clients);
 	}
 
-	/** Registers a client. It receives {@code first} before any pixel. */
+	/**
+	 * Registers a client. It receives {@code first}, then the pixels of the last few seconds, then
+	 * every new one. The client loads its snapshot after {@code first}, and because of the replay
+	 * that snapshot may come from a cache.
+	 */
 	CanvasClient add(WebSocketSession session, TextMessage first) {
 		CanvasClient client = new CanvasClient(session, queueFrames, sent::increment, this::drop);
 		client.offer(first);
-		// Start sending only once registered: the client loads its snapshot after the first message,
-		// so every pixel missing from that snapshot is certain to reach its queue.
-		clients.put(client.id(), client);
+		synchronized (sendLock) {
+			byte[] replay = recentPixels();
+			if (replay.length > 0) {
+				client.offer(new BinaryMessage(replay));
+			}
+			clients.put(client.id(), client);
+		}
+		// Start sending only once registered, so that nothing is missing after the first message.
 		client.start();
 		return client;
 	}
@@ -89,7 +113,7 @@ class PixelBroadcaster implements PixelListener {
 	/** Adds a pixel, already stored in Redis, to the next frame. */
 	@Override
 	public void onPixel(PixelEvent pixel) {
-		synchronized (lock) {
+		synchronized (waitingLock) {
 			waiting.add(pixel);
 		}
 	}
@@ -97,7 +121,7 @@ class PixelBroadcaster implements PixelListener {
 	@Scheduled(fixedDelayString = "${canvas.flush-interval}")
 	void flush() {
 		List<PixelEvent> batch;
-		synchronized (lock) {
+		synchronized (waitingLock) {
 			if (waiting.isEmpty()) {
 				return;
 			}
@@ -111,7 +135,25 @@ class PixelBroadcaster implements PixelListener {
 		pixelsPerFrame.record(frame.length / BYTES_PER_PIXEL);
 		// All clients share the bytes, but each needs a message of its own: sending moves the
 		// position of the message's buffer.
-		clients.values().forEach(client -> send(client, new BinaryMessage(frame)));
+		synchronized (sendLock) {
+			forgetOldFrames();
+			recent.addLast(new SentFrame(System.nanoTime(), frame));
+			clients.values().forEach(client -> send(client, new BinaryMessage(frame)));
+		}
+	}
+
+	private byte[] recentPixels() {
+		forgetOldFrames();
+		ByteBuffer pixels = ByteBuffer.allocate(recent.stream().mapToInt(frame -> frame.bytes().length).sum());
+		recent.forEach(frame -> pixels.put(frame.bytes()));
+		return pixels.array();
+	}
+
+	private void forgetOldFrames() {
+		long now = System.nanoTime();
+		while (!recent.isEmpty() && now - recent.getFirst().nanoTime() > replayNanos) {
+			recent.removeFirst();
+		}
 	}
 
 	/** Keeps the newest write per position, and only if it is newer than what earlier frames had. */

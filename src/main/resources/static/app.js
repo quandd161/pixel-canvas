@@ -57,8 +57,9 @@ async function loadSnapshot(forSocket) {
     setPixel(i, i % 2 === 0 ? packed[i >> 1] >> 4 : packed[i >> 1] & 15);
   }
   ctx.putImageData(image, 0, 0);
-  // The snapshot may already be newer than some of these frames. That corrects itself: whatever is
-  // newer in the snapshot also arrives in a later frame.
+  // The snapshot may come from a cache and miss the last seconds. The first frame repeats those, so
+  // nothing is lost. It may also be newer than some of these frames. That corrects itself: whatever
+  // is newer in the snapshot also arrives in a later frame.
   const missed = pending;
   pending = null;
   missed.forEach(applyFrame);

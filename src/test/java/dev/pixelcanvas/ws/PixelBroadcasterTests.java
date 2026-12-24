@@ -35,8 +35,7 @@ class PixelBroadcasterTests {
 
 	private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
-	private final PixelBroadcaster broadcaster = new PixelBroadcaster(
-			new CanvasProperties("test", 1024, 1024, Duration.ZERO, QUEUE_FRAMES), meters);
+	private PixelBroadcaster broadcaster = broadcaster(Duration.ofMinutes(1));
 
 	private record Pixel(int index, int color) {
 	}
@@ -68,6 +67,31 @@ class PixelBroadcasterTests {
 		broadcaster.onPixel(new PixelEvent(5, 4, 12));
 		broadcaster.flush();
 		assertThat(next(frames)).containsExactly(new Pixel(5, 4));
+	}
+
+	@Test
+	void aNewClientFirstReceivesTheRecentPixelsInOrder() throws Exception {
+		broadcaster.onPixel(new PixelEvent(1, 1, 1));
+		broadcaster.flush();
+		broadcaster.onPixel(new PixelEvent(1, 2, 2));
+		broadcaster.flush();
+
+		BlockingQueue<List<Pixel>> frames = connect("late");
+		broadcaster.onPixel(new PixelEvent(3, 3, 3));
+		broadcaster.flush();
+
+		assertThat(next(frames)).containsExactly(new Pixel(1, 1), new Pixel(1, 2));
+		assertThat(next(frames)).containsExactly(new Pixel(3, 3));
+	}
+
+	@Test
+	void pixelsOlderThanTheReplayPeriodAreNotRepeated() throws Exception {
+		broadcaster = broadcaster(Duration.ofMillis(20));
+		broadcaster.onPixel(new PixelEvent(1, 1, 1));
+		broadcaster.flush();
+		Thread.sleep(50);
+
+		assertThat(connect("late").poll(200, TimeUnit.MILLISECONDS)).isNull();
 	}
 
 	@Test
@@ -107,6 +131,11 @@ class PixelBroadcasterTests {
 		verify(stuck, timeout(1000)).close(CloseStatus.SESSION_NOT_RELIABLE);
 		assertThat(meters.get("canvas.clients.dropped").counter().count()).isEqualTo(1);
 		assertThat(meters.get("canvas.clients").gauge().value()).isEqualTo(1);
+	}
+
+	private PixelBroadcaster broadcaster(Duration replay) {
+		return new PixelBroadcaster(
+				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, QUEUE_FRAMES), meters);
 	}
 
 	/** Connects a client that, like a real session, consumes the buffer of each message it sends. */

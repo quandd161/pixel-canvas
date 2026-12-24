@@ -70,6 +70,16 @@ export default function () {
   }, endAt + 1000 - Date.now());
 }
 
+// Never the same position twice: the server sends only the newest of several writes to one position,
+// and the older one would count as lost. Each VU has its own positions and visits them in steps of a
+// large prime, so that the pixels spread over the canvas.
+const positions = Math.floor(SIZE * SIZE / VUS);
+let step = Math.floor(Math.random() * positions);
+function nextPosition() {
+  step = (step + 7919) % positions;
+  return __VU - 1 + VUS * step;
+}
+
 function measure(frame) {
   const now = Date.now();
   observed.add(frame.length / 3);
@@ -99,8 +109,7 @@ function open(i, countFrame) {
 
   const paint = () => {
     painted.add(1);
-    // Each VU has its own positions, so that no other VU can overwrite a pixel being timed.
-    const index = __VU - 1 + VUS * Math.floor(Math.random() * Math.floor(SIZE * SIZE / VUS));
+    const index = nextPosition();
     const color = Math.floor(Math.random() * COLORS);
     if (i !== 0) inFlight.set(index << 4 | color, Date.now());
     ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));

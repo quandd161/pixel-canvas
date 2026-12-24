@@ -11,14 +11,17 @@ class CanvasController {
 
 	private final CanvasStore store;
 
-	CanvasController(CanvasStore store) {
+	private final CacheControl cacheControl;
+
+	CanvasController(CanvasStore store, CanvasProperties properties) {
 		this.store = store;
+		this.cacheControl = CacheControl.maxAge(properties.snapshotMaxAge()).cachePublic();
 	}
 
 	@GetMapping("/api/canvas")
 	ResponseEntity<byte[]> canvas() {
 		return ResponseEntity.ok()
-			.cacheControl(CacheControl.noStore())
+			.cacheControl(cacheControl)
 			.contentType(MediaType.APPLICATION_OCTET_STREAM)
 			.body(store.snapshot());
 	}

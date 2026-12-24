@@ -5,12 +5,17 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * @param keyPrefix prefix of every Redis key, so a load test can use its own canvas
+ * @param keyPrefix prefix of every Redis key and of the Kafka topic, so a load test can use its own
+ * canvas
  * @param cooldown minimum time between two pixels of one user; zero disables it
+ * @param snapshotMaxAge how long proxies and browsers may serve the same snapshot
+ * @param replay how far back a new client is sent the pixels again, to fill what a cached snapshot
+ * misses
  * @param sendQueueFrames how many frames may queue up for one client before it is dropped
  */
 @ConfigurationProperties("canvas")
-public record CanvasProperties(String keyPrefix, int width, int height, Duration cooldown, int sendQueueFrames) {
+public record CanvasProperties(String keyPrefix, int width, int height, Duration cooldown, Duration snapshotMaxAge,
+		Duration replay, int sendQueueFrames) {
 
 	/** An update has 20 bits for the position of a pixel. */
 	private static final int MAX_PIXELS = 1 << 20;
@@ -22,10 +27,19 @@ public record CanvasProperties(String keyPrefix, int width, int height, Duration
 		if ((long) width * height > MAX_PIXELS) {
 			throw new IllegalArgumentException("canvas must not have more than " + MAX_PIXELS + " pixels");
 		}
+		// A snapshot can be cached in more than one place, and nodes lag behind each other a little.
+		if (replay.compareTo(snapshotMaxAge.multipliedBy(3)) < 0) {
+			throw new IllegalArgumentException("canvas.replay must be at least 3 times canvas.snapshot-max-age");
+		}
 	}
 
 	public int pixels() {
 		return width * height;
+	}
+
+	/** Kafka topic with every pixel painted on this canvas. */
+	public String topic() {
+		return keyPrefix + "-pixels";
 	}
 
 	/** Position of a pixel in the packed canvas and in updates: row by row from the top left. */

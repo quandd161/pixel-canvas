@@ -2,31 +2,43 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: **giai đoạn 2** (tối ưu một node), đã xong bước 4. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong **giai đoạn 3** (nhiều node). Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
 Cần Java 25 và Docker.
 
 ```bash
-docker compose up -d --wait     # Redis ở cổng 6380
+docker compose up -d --wait     # Redis ở cổng 6380, Kafka ở cổng 29092
 ./mvnw spring-boot:run          # http://localhost:8080
-./mvnw test                     # dùng Redis riêng qua Testcontainers
+./mvnw test                     # dùng Redis và Kafka riêng qua Testcontainers
 ```
 
 Mở hai cửa sổ (một cửa sổ ẩn danh) để thấy realtime.
 
+Chạy cụm hai node sau load balancer, ở http://localhost:8090:
+
+```bash
+./mvnw package
+docker compose --profile cluster up -d --build --wait
+docker compose --profile cluster rm -sf app nginx       # tắt cụm, giữ Redis và Kafka
+```
+
 ## Kiến trúc
 
 ```
-Trình duyệt ──WebSocket /ws──> CanvasWebSocketHandler ──Lua──> Redis
-     ^                                  │
-     └────────── PixelBroadcaster <─────┘      GET /api/canvas: snapshot
+                          ┌─> node 1 ─┐  ghi ô    ┌─> Redis: canvas, seq, cooldown
+Trình duyệt ──> nginx ────┤           ├───────────┤
+                          └─> node 2 ─┘           └─> Kafka: mọi ô vừa ghi
+                                 ^                          │
+                                 └── mỗi node đọc tất cả ───┘
 ```
 
+- **Nhiều node:** mỗi ô ghi xong được đưa vào Kafka. Mọi node đọc toàn bộ topic rồi gửi cho client của mình. Không dùng consumer group, vì group sẽ *chia* ô cho các node.
 - **Canvas** là một chuỗi Redis, 4 bit mỗi ô (16 màu), tổng 500 KB.
 - **`place-pixel.lua`** kiểm tra cooldown, ghi ô và tăng `seq` trong một bước atomic.
 - **Không hụt ô khi mới vào:** server đăng ký client rồi mới gửi `hello`, client nhận `hello` rồi mới tải snapshot. Update đến trong lúc tải được giữ lại và áp dụng sau.
+- **Snapshot được cache 1 giây:** khi nhiều người vào cùng lúc, chỉ khoảng một request mỗi giây tới app. Snapshot cũ có thể thiếu những ô mới nhất, nên ngay sau `hello` node gửi lại các ô của 10 giây gần nhất (`canvas.replay`).
 - **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
 - **Không sai màu khi update đến lộn thứ tự:** server nhớ `seq` mới nhất đã gửi của từng ô và bỏ update cũ hơn. WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt, không cần nhận `seq`.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
@@ -37,8 +49,13 @@ Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuato
 ## Load test
 
 ```bash
+# một node
 java -Xmx1g -jar target/pixel-canvas-0.0.1-SNAPSHOT.jar --canvas.key-prefix=loadtest --canvas.cooldown=1s
 CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
+
+# cụm hai node
+CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s docker compose --profile cluster up -d --build --wait
+URL=ws://localhost:8090/ws CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 ```
 
 (`./mvnw package` để tạo file jar.) `key-prefix` giúp load test không vẽ lên bức tranh thật.
@@ -62,9 +79,10 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 ## Giới hạn đã biết
 
 - Chưa đo mức 10.000 kết nối.
-- Server giữ `seq` đã gửi trong bộ nhớ: nếu xóa canvas trong Redis thì phải khởi động lại app.
-- Nếu Redis ghi xong nhưng trả lời quá 2 giây, người tô nhận báo lỗi và ô đó không được broadcast. Người khác chỉ thấy ô khi tải lại trang.
-- Danh sách client nằm trong bộ nhớ, nên chưa chạy được nhiều node.
+- Server giữ `seq` đã gửi trong bộ nhớ: nếu xóa canvas trong Redis thì phải khởi động lại mọi node.
+- Ghi Redis và ghi Kafka là hai bước rời nhau. Nếu Kafka lỗi, hoặc Redis ghi xong nhưng trả lời quá 2 giây, ô đã nằm trên canvas nhưng không được broadcast. Người khác chỉ thấy ô khi tải lại trang. Metric: `canvas_publish_failed_total`.
+- Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất.
+- nginx tìm địa chỉ các node một lần lúc khởi động: thêm node thì phải khởi động lại nginx.
 - `uid` do trình duyệt tự sinh, nên cooldown chưa chống được bot.
 
 ## Giai đoạn 2
@@ -145,6 +163,20 @@ Chi phí còn lại chủ yếu là gửi một frame cho mỗi client, tức l�
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
 
-## Giai đoạn 3
+## Giai đoạn 3: nhiều node (xong)
 
-Chạy nhiều node: đưa ô qua Kafka để mọi gateway đều broadcast, và phục vụ snapshot từ CDN.
+Hai node sau nginx, tất cả chung một máy với k6. Mỗi mức đo một lần, 14 giây.
+
+| Kết nối | Ô/giây | p99 | Ô bị mất | CPU node 1 / node 2 | CPU nginx |
+|---:|---:|---:|---:|---:|---:|
+| 1000 | 500 | 119 ms | 0 | 70% / 76% | 22% |
+| 5000 | 50 | 184 ms | 0 | 61% / 61% | 125% |
+
+- p99 tương đương một node (114 và 185 ms ở bước 4), nên đi qua Kafka không làm chậm đáng kể.
+- Ở 5000 kết nối mỗi node nhẹ hơn, nhưng nginx giờ là phần tốn CPU nhất vì mọi frame đều đi qua nó.
+- Ở 1000 kết nối thì tổng CPU cao hơn một node: mỗi node đều phải đọc và đóng gói mọi ô.
+- Kiểm tra tính đúng đắn: 4 trình duyệt vào giữa lúc cụm chịu tải 500 ô/giây. Khi tải dừng, cả 4 khớp với Redis ở toàn bộ 1.000.000 ô.
+
+## Giai đoạn 4
+
+Độ bền: tắt một node khi đang tải cao, cho nhiều client kết nối lại cùng lúc, và dựng lại canvas từ Kafka khi mất Redis.

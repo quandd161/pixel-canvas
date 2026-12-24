@@ -31,6 +31,8 @@ canvas:
   width: 1000
   height: 1000
   cooldown: 5s
+  snapshot-max-age: 1s
+  replay: 10s
   flush-interval: 100ms # everything painted in this time goes out as one frame
   send-queue-frames: 50 # about 5 seconds behind at one frame per flush
 

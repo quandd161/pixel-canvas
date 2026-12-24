@@ -1,5 +1,6 @@
 package dev.pixelcanvas.events;
 
+import dev.pixelcanvas.canvas.CanvasProperties;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -17,10 +18,13 @@ public class PixelPublisher {
 
 	private final KafkaTemplate<byte[], byte[]> kafka;
 
+	private final String topic;
+
 	private final Counter failed;
 
-	PixelPublisher(KafkaTemplate<byte[], byte[]> kafka, MeterRegistry meters) {
+	PixelPublisher(KafkaTemplate<byte[], byte[]> kafka, CanvasProperties canvas, MeterRegistry meters) {
 		this.kafka = kafka;
+		this.topic = canvas.topic();
 		this.failed = meters.counter("canvas.publish.failed");
 	}
 
@@ -30,7 +34,7 @@ public class PixelPublisher {
 	 */
 	public void publish(PixelEvent event) {
 		try {
-			kafka.send(KafkaConfig.TOPIC, event.toBytes()).whenComplete((result, ex) -> {
+			kafka.send(topic, event.toBytes()).whenComplete((result, ex) -> {
 				if (ex != null) {
 					failed(event, ex);
 				}

@@ -58,6 +58,21 @@ class TwoNodesTests {
 		}
 	}
 
+	/** Without this, a client that loads a cached snapshot would miss the newest pixels. */
+	@Test
+	void aClientThatConnectsLaterIsSentTheRecentPixelsOfBothNodes() throws Exception {
+		try (TestClient first = new TestClient(firstPort); TestClient second = new TestClient(secondPort())) {
+			first.next();
+			second.next();
+			first.place(400, 400, 5);
+			second.place(401, 400, 6);
+			first.awaitPixels(new TestClient.Pixel(400, 400, 5), new TestClient.Pixel(401, 400, 6));
+		}
+		try (TestClient late = new TestClient(firstPort)) {
+			late.awaitPixels(new TestClient.Pixel(400, 400, 5), new TestClient.Pixel(401, 400, 6));
+		}
+	}
+
 	@Test
 	void switchingToAnotherNodeDoesNotAvoidTheCooldown() throws Exception {
 		String uid = "moves-between-nodes";
