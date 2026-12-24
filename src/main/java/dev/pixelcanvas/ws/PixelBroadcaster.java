@@ -1,0 +1,144 @@
+package dev.pixelcanvas.ws;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import dev.pixelcanvas.canvas.CanvasProperties;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketMessage;
+import org.springframework.web.socket.WebSocketSession;
+
+/**
+ * Collects pixels and sends them to every client as one frame per flush interval. The number of
+ * socket writes depends on the number of clients only, not on how fast people paint.
+ * <p>
+ * A frame is binary, 3 bytes per pixel in big-endian order: 20 bits position, 4 bits colour. It
+ * carries no sequence numbers. Instead, a write that is older than what was already sent for its
+ * position is left out here, so a client only has to apply the frames in the order they arrive.
+ */
+@Component
+class PixelBroadcaster {
+
+	static final int BYTES_PER_PIXEL = 3;
+
+	/** @param seq position in the global order of writes, assigned by Redis */
+	private record Pixel(int index, int color, long seq) {
+	}
+
+	private final Map<String, CanvasClient> clients = new ConcurrentHashMap<>();
+
+	private final Object lock = new Object();
+
+	private List<Pixel> waiting = new ArrayList<>();
+
+	/** Per position the seq of the newest write that went into a frame. Used by flush() only. */
+	private final long[] sentSeq;
+
+	private final int queueFrames;
+
+	private final DistributionSummary pixelsPerFrame;
+
+	private final Counter sent;
+
+	private final Counter dropped;
+
+	PixelBroadcaster(CanvasProperties properties, MeterRegistry meters) {
+		this.queueFrames = properties.sendQueueFrames();
+		this.sentSeq = new long[properties.pixels()];
+		this.pixelsPerFrame = meters.summary("canvas.frame.pixels");
+		this.sent = meters.counter("canvas.frames.sent");
+		this.dropped = meters.counter("canvas.clients.dropped");
+		meters.gaugeMapSize("canvas.clients", List.of(), clients);
+	}
+
+	/** Registers a client. It receives {@code first} before any pixel. */
+	CanvasClient add(WebSocketSession session, TextMessage first) {
+		CanvasClient client = new CanvasClient(session, queueFrames, sent::increment, this::drop);
+		client.offer(first);
+		// Start sending only once registered: the client loads its snapshot after the first message,
+		// so every pixel missing from that snapshot is certain to reach its queue.
+		clients.put(client.id(), client);
+		client.start();
+		return client;
+	}
+
+	void remove(WebSocketSession session) {
+		CanvasClient client = clients.remove(session.getId());
+		if (client != null) {
+			client.stop();
+		}
+	}
+
+	/** Queues a message for one client and drops the client if its queue is full. */
+	void send(CanvasClient client, WebSocketMessage<?> message) {
+		if (!client.offer(message)) {
+			drop(client);
+		}
+	}
+
+	/** Adds a pixel, already stored in Redis, to the next frame. */
+	void submit(int index, int color, long seq) {
+		synchronized (lock) {
+			waiting.add(new Pixel(index, color, seq));
+		}
+	}
+
+	@Scheduled(fixedDelayString = "${canvas.flush-interval}")
+	void flush() {
+		List<Pixel> batch;
+		synchronized (lock) {
+			if (waiting.isEmpty()) {
+				return;
+			}
+			batch = waiting;
+			waiting = new ArrayList<>();
+		}
+		byte[] frame = encodeNewest(batch);
+		if (frame.length == 0) {
+			return;
+		}
+		pixelsPerFrame.record(frame.length / BYTES_PER_PIXEL);
+		// All clients share the bytes, but each needs a message of its own: sending moves the
+		// position of the message's buffer.
+		clients.values().forEach(client -> send(client, new BinaryMessage(frame)));
+	}
+
+	/** Keeps the newest write per position, and only if it is newer than what earlier frames had. */
+	private byte[] encodeNewest(List<Pixel> batch) {
+		for (Pixel pixel : batch) {
+			sentSeq[pixel.index()] = Math.max(sentSeq[pixel.index()], pixel.seq());
+		}
+		byte[] frame = new byte[batch.size() * BYTES_PER_PIXEL];
+		int length = 0;
+		for (Pixel pixel : batch) {
+			if (pixel.seq() == sentSeq[pixel.index()]) {
+				int packed = pixel.index() << 4 | pixel.color();
+				frame[length++] = (byte) (packed >> 16);
+				frame[length++] = (byte) (packed >> 8);
+				frame[length++] = (byte) packed;
+			}
+		}
+		return Arrays.copyOf(frame, length);
+	}
+
+	/** Too slow or already gone. Either way it reconnects and loads a fresh snapshot. */
+	private void drop(CanvasClient client) {
+		if (clients.remove(client.id(), client)) {
+			dropped.increment();
+			client.stop();
+			client.close(CloseStatus.SESSION_NOT_RELIABLE);
+		}
+	}
+
+}

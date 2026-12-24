@@ -1,0 +1,126 @@
+# Pixel Canvas
+
+Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
+
+Hiện tại: **giai đoạn 2** (tối ưu một node), đã xong bước 3. Kết quả từng bước nằm ở cuối file.
+
+## Chạy
+
+Cần Java 25 và Docker.
+
+```bash
+docker compose up -d --wait     # Redis ở cổng 6380
+./mvnw spring-boot:run          # http://localhost:8080
+./mvnw test                     # dùng Redis riêng qua Testcontainers
+```
+
+Mở hai cửa sổ (một cửa sổ ẩn danh) để thấy realtime.
+
+## Kiến trúc
+
+```
+Trình duyệt ──WebSocket /ws──> CanvasWebSocketHandler ──Lua──> Redis
+     ^                                  │
+     └────────── PixelBroadcaster <─────┘      GET /api/canvas: snapshot
+```
+
+- **Canvas** là một chuỗi Redis, 4 bit mỗi ô (16 màu), tổng 500 KB.
+- **`place-pixel.lua`** kiểm tra cooldown, ghi ô và tăng `seq` trong một bước atomic.
+- **Không hụt ô khi mới vào:** server đăng ký client rồi mới gửi `hello`, client nhận `hello` rồi mới tải snapshot. Update đến trong lúc tải được giữ lại và áp dụng sau.
+- **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
+- **Không sai màu khi update đến lộn thứ tự:** server nhớ `seq` mới nhất đã gửi của từng ô và bỏ update cũ hơn. WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt, không cần nhận `seq`.
+- **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
+- **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
+
+Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`).
+
+## Load test
+
+```bash
+java -Xmx1g -jar target/pixel-canvas-0.0.1-SNAPSHOT.jar --canvas.key-prefix=loadtest --canvas.cooldown=1s
+CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
+```
+
+(`./mvnw package` để tạo file jar.) `key-prefix` giúp load test không vẽ lên bức tranh thật.
+
+Load test tốn nhiều RAM. `run.sh` từ chối chạy khi máy còn dưới 5 GB trống và giới hạn k6 ở 3 GB. Đừng chạy 10.000 kết nối trên cùng máy với IDE.
+
+### Baseline, 2026-12-24
+
+App, Redis và k6 chung một máy 8 luồng CPU. Latency tính từ lúc một client gửi ô đến lúc client khác nhận được. Mỗi mức đo một lần, 12-14 giây.
+
+| Kết nối | Ô/giây | Frame/giây cần gửi | p95 | p99 | CPU app | Đạt p99 < 300 ms |
+|---:|---:|---:|---:|---:|---:|:--|
+| 1000 | 50 | 50.000 | 50 ms | 82 ms | 127% | Có |
+| 1000 | 100 | 100.000 | 44 ms | 64 ms | 174% | Có |
+| 1000 | 200 | 200.000 | 51 ms | 105 ms | 253% | Có |
+| 5000 | 50 | 250.000 | 1643 ms | 2429 ms | 297% | Không |
+| 1000 | 500 | 500.000 | 996 ms | 1600 ms | 312% | Không |
+
+CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp số ô yêu cầu, nên chưa kết luận được app hay k6 là điểm nghẽn. Muốn biết chắc cần chạy k6 trên máy khác.
+
+## Giới hạn đã biết
+
+- Chưa đo mức 10.000 kết nối.
+- Server giữ `seq` đã gửi trong bộ nhớ: nếu xóa canvas trong Redis thì phải khởi động lại app.
+- Nếu Redis ghi xong nhưng trả lời quá 2 giây, người tô nhận báo lỗi và ô đó không được broadcast. Người khác chỉ thấy ô khi tải lại trang.
+- Danh sách client nằm trong bộ nhớ, nên chưa chạy được nhiều node.
+- `uid` do trình duyệt tự sinh, nên cooldown chưa chống được bot.
+
+## Giai đoạn 2
+
+### Bước 1: profile baseline (xong)
+
+Đo ở 1000 kết nối, 500 ô/giây, JFR 12 giây. File `.jfr` chứa cả biến môi trường của máy, có thể gồm token, nên không được commit.
+
+| CPU của app | Tỷ lệ |
+|:--|---:|
+| Ghi socket trong kernel (`writev0`) | 74,7% |
+| Phần còn lại của broadcast: đóng frame, khóa, buffer | 22,8% |
+| Redis | 1,2% |
+| JSON | 0,2% |
+| Khác | 1,1% |
+
+- Gần như toàn bộ chi phí là *số lần gửi*, nên phải giảm số lần gửi trước.
+- JSON không phải điểm nghẽn CPU. Binary vẫn đáng làm, nhưng để giảm băng thông.
+- GC dừng tổng cộng 145 ms trong 12 giây, chưa phải vấn đề.
+- CPU cả máy ở mức khoảng 100%: app và k6 đang tranh nhau CPU.
+
+Đo lại: chạy app và load test như trên, rồi khi tải đã ổn định:
+
+```bash
+jcmd <pid> JFR.start settings=profile duration=12s filename=/tmp/p.jfr jdk.CPUTimeSample#enabled=true
+jfr view cpu-time-hot-methods /tmp/p.jfr
+```
+
+### Bước 2: gộp update mỗi 100 ms (xong)
+
+| Kết nối | Ô/giây | p99 trước | p99 sau | CPU app trước | CPU app sau |
+|---:|---:|---:|---:|---:|---:|
+| 1000 | 50 | 82 ms | 125 ms | 127% | 50% |
+| 1000 | 200 | 105 ms | 141 ms | 253% | 49% |
+| 1000 | 500 | 1600 ms | 131 ms | 312% | 85% |
+| 5000 | 50 | 2429 ms | 203 ms | 297% | 89% |
+
+- Ở tải thấp, p99 tăng khoảng 40 ms: đó là giá của việc chờ gộp.
+- Ở tải cao, mọi mức đều đạt mục tiêu 300 ms.
+- Mỗi mức đo một lần, 12-14 giây, k6 chung máy với app.
+
+### Bước 3: frame binary (xong)
+
+| Kết nối | Ô/giây | Dữ liệu trước | Dữ liệu sau | p99 trước | p99 sau | CPU app trước | CPU app sau |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 50 | 37 MB | 2,3 MB | 125 ms | 109 ms | 50% | 31% |
+| 1000 | 200 | 140 MB | 7,6 MB | 141 ms | 114 ms | 49% | 70% |
+| 1000 | 500 | 345 MB | 19 MB | 131 ms | 115 ms | 85% | 63% |
+| 5000 | 50 | 231 MB | 13 MB | 203 ms | 191 ms | 89% | 131% |
+
+- Dữ liệu gửi đi giảm 16-18 lần. Không mất ô nào (`pixels_lost` = 0).
+- CPU dao động cả hai chiều, nên chưa kết luận được gì. Điều này khớp với profile ở bước 1: chi phí nằm ở số lần gửi, và bước này không đổi số lần gửi.
+- p99 thấp hơn một chút, nhưng cách đo cũng đã đổi: frame không còn mang giờ gửi, nên k6 tự nhớ giờ tô và chỉ đo các ô do cùng VU tô. Đừng coi đó là cải thiện chắc chắn.
+- "Dữ liệu" là tổng k6 nhận trong cả lần chạy. Mỗi mức đo một lần.
+
+### Các bước tiếp theo
+
+4. Profile lại để xem chi phí đã chuyển đi đâu.
+5. Đo 10.000 kết nối, với k6 trên một máy khác.

@@ -1,0 +1,140 @@
+// Opens CONNECTIONS WebSockets and paints PIXELS_PER_SEC pixels per second in total.
+// One connection per VU decodes the frames and times the pixels painted by the other connections of
+// that VU; the others only count frames, so that decoding in k6 does not become the bottleneck.
+import { WebSocket } from 'k6/websockets';
+import { setTimeout, setInterval, clearInterval } from 'k6/timers';
+import { Counter, Trend } from 'k6/metrics';
+import exec from 'k6/execution';
+
+const URL = __ENV.URL || 'ws://localhost:8080/ws';
+const CONNECTIONS = Number(__ENV.CONNECTIONS || 1000);
+const PIXELS_PER_SEC = Number(__ENV.PIXELS_PER_SEC || 50);
+const RAMP_SEC = Number(__ENV.RAMP_SEC || 10);
+const DURATION_SEC = Number(__ENV.DURATION_SEC || 30);
+const VUS = Math.min(Number(__ENV.VUS || 50), CONNECTIONS);
+const SIZE = 1000;
+const COLORS = 16;
+
+const latency = new Trend('paint_to_seen_ms');
+const frames = new Counter('frames_received');
+// Pixels seen by the measuring connections: about pixels_sent x VUS when nothing gets lost.
+const observed = new Counter('pixels_observed');
+const lost = new Counter('pixels_lost');
+const painted = new Counter('pixels_sent');
+const rejected = new Counter('pixels_rejected');
+const unexpectedCloses = new Counter('unexpected_closes');
+
+export const options = {
+  scenarios: {
+    canvas: {
+      executor: 'per-vu-iterations',
+      vus: VUS,
+      iterations: 1,
+      maxDuration: `${RAMP_SEC + DURATION_SEC + 30}s`,
+    },
+  },
+  summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
+  thresholds: {
+    paint_to_seen_ms: ['p(99)<300'],
+    unexpected_closes: ['count==0'],
+    pixels_rejected: ['count==0'],
+    pixels_lost: ['count==0'],
+  },
+};
+
+const startedAt = Date.now();
+const measureFrom = startedAt + RAMP_SEC * 1000;
+const endAt = measureFrom + DURATION_SEC * 1000;
+const paintEveryMs = (CONNECTIONS / PIXELS_PER_SEC) * 1000;
+
+// Pixels painted by this VU that its measuring connection has not seen yet: packed pixel -> time.
+const inFlight = new Map();
+
+export default function () {
+  const mine = Math.floor(CONNECTIONS / VUS) + (__VU <= CONNECTIONS % VUS ? 1 : 0);
+  let received = 0;
+  const flush = setInterval(() => {
+    frames.add(received);
+    received = 0;
+  }, 1000);
+  for (let i = 0; i < mine; i++) {
+    setTimeout(() => open(i, () => { received++; }), Math.random() * RAMP_SEC * 1000);
+  }
+  setTimeout(() => {
+    clearInterval(flush);
+    frames.add(received);
+    // Connections close at endAt, so pixels painted just before that may rightly be missing.
+    let missing = 0;
+    inFlight.forEach((paintedAt) => { if (paintedAt < endAt - 2000) missing++; });
+    lost.add(missing);
+  }, endAt + 1000 - Date.now());
+}
+
+function measure(frame) {
+  const now = Date.now();
+  observed.add(frame.length / 3);
+  for (let at = 0; at < frame.length; at += 3) {
+    const packed = frame[at] << 16 | frame[at + 1] << 8 | frame[at + 2];
+    const paintedAt = inFlight.get(packed);
+    if (paintedAt !== undefined) {
+      latency.add(now - paintedAt);
+      inFlight.delete(packed);
+    }
+  }
+}
+
+// Rejected pixels are never broadcast, so the test would measure less load than it claims.
+function checkCooldown(cooldownMs) {
+  if (cooldownMs > 0 && paintEveryMs < cooldownMs * 1.5) {
+    exec.test.abort(`each connection paints every ${paintEveryMs} ms but the cooldown is ${cooldownMs} ms: `
+      + 'start the app with a shorter --canvas.cooldown or use more connections');
+  }
+}
+
+function open(i, countFrame) {
+  const ws = new WebSocket(`${URL}?uid=load-${__VU}-${i}-${startedAt}`);
+  ws.binaryType = 'arraybuffer';
+  let closing = false;
+  let painter = null;
+
+  const paint = () => {
+    painted.add(1);
+    // Each VU has its own positions, so that no other VU can overwrite a pixel being timed.
+    const index = __VU - 1 + VUS * Math.floor(Math.random() * Math.floor(SIZE * SIZE / VUS));
+    const color = Math.floor(Math.random() * COLORS);
+    if (i !== 0) inFlight.set(index << 4 | color, Date.now());
+    ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));
+  };
+
+  ws.onopen = () => {
+    // Everyone starts painting after the ramp, spread evenly over one interval.
+    const firstPaint = measureFrom - Date.now() + Math.random() * paintEveryMs;
+    // A timer beyond the end would keep k6 running, and holding its memory, until it fires.
+    if (Date.now() + firstPaint < endAt) {
+      setTimeout(() => {
+        if (closing) return;
+        paint();
+        painter = setInterval(paint, paintEveryMs);
+      }, Math.max(1, firstPaint));
+    }
+    setTimeout(() => {
+      closing = true;
+      if (painter) clearInterval(painter);
+      ws.close();
+    }, Math.max(1, endAt - Date.now()));
+  };
+  ws.onmessage = (event) => {
+    countFrame();
+    if (typeof event.data === 'string') {
+      const message = JSON.parse(event.data);
+      if (message.type === 'rejected') rejected.add(1);
+      else if (message.type === 'hello') checkCooldown(message.cooldownMs);
+    } else if (i === 0) {
+      measure(new Uint8Array(event.data));
+    }
+  };
+  ws.onclose = () => {
+    if (painter) clearInterval(painter);
+    if (!closing) unexpectedCloses.add(1);
+  };
+}

@@ -1,0 +1,217 @@
+'use strict';
+
+// Index in this list = the 4-bit colour value stored on the server.
+const PALETTE = [
+  '#ffffff', '#e4e4e4', '#888888', '#222222', '#ffa7d1', '#e50000', '#e59500', '#a06a42',
+  '#e5d900', '#94e044', '#02be01', '#00d3dd', '#0083c7', '#0000ea', '#cf6ee4', '#820080',
+];
+const RGBA = PALETTE.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+
+const $ = (id) => document.getElementById(id);
+const viewport = $('viewport');
+const canvas = $('canvas');
+const ctx = canvas.getContext('2d');
+
+let width = 0;
+let height = 0;
+let color = 5;
+let socket = null;
+let retries = 0;
+let cooldownMs = 0;
+let readyAt = 0;
+
+// ---- Canvas state ----
+
+let image = null;
+let pending = null; // frames that arrive while the snapshot is loading; null once it is applied
+let dirty = false;
+
+function setPixel(index, c) {
+  const [r, g, b] = RGBA[c];
+  image.data.set([r, g, b, 255], index * 4);
+}
+
+// 3 bytes per pixel: 20 bits position, 4 bits colour. The server sends the writes to one pixel in
+// the right order, so the last one to arrive is the newest.
+function applyFrame(frame) {
+  for (let i = 0; i < frame.length; i += 3) {
+    const packed = frame[i] << 16 | frame[i + 1] << 8 | frame[i + 2];
+    setPixel(packed >> 4, packed & 15);
+  }
+  if (!dirty) {
+    dirty = true;
+    requestAnimationFrame(() => {
+      dirty = false;
+      ctx.putImageData(image, 0, 0);
+    });
+  }
+}
+
+async function loadSnapshot(forSocket) {
+  const response = await fetch('/api/canvas');
+  if (!response.ok) throw new Error(`snapshot: HTTP ${response.status}`);
+  const packed = new Uint8Array(await response.arrayBuffer());
+  if (socket !== forSocket) return; // reconnected in the meantime
+  image = ctx.createImageData(width, height);
+  for (let i = 0; i < width * height; i++) {
+    setPixel(i, i % 2 === 0 ? packed[i >> 1] >> 4 : packed[i >> 1] & 15);
+  }
+  ctx.putImageData(image, 0, 0);
+  // The snapshot may already be newer than some of these frames. That corrects itself: whatever is
+  // newer in the snapshot also arrives in a later frame.
+  const missed = pending;
+  pending = null;
+  missed.forEach(applyFrame);
+  $('status').textContent = 'Đã kết nối';
+}
+
+// ---- Connection ----
+
+function userId() {
+  let id = localStorage.getItem('uid');
+  if (!id) {
+    // crypto.randomUUID needs HTTPS or localhost; getRandomValues works everywhere.
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('uid', id);
+  }
+  return id;
+}
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?uid=${userId()}`);
+  ws.binaryType = 'arraybuffer';
+  socket = ws;
+  ws.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      const frame = new Uint8Array(event.data);
+      if (pending) pending.push(frame);
+      else applyFrame(frame);
+      return;
+    }
+    const message = JSON.parse(event.data);
+    if (message.type === 'hello') onHello(ws, message);
+    else if (message.type === 'rejected') onRejected(message);
+  };
+  ws.onclose = () => {
+    if (socket !== ws) return;
+    socket = null;
+    // Random delay, so that a server restart does not bring every client back at the same moment.
+    const delay = Math.random() * Math.min(30000, 1000 * 2 ** retries++);
+    $('status').textContent = 'Mất kết nối, đang thử lại…';
+    setTimeout(connect, delay);
+  };
+}
+
+function onHello(ws, hello) {
+  cooldownMs = hello.cooldownMs;
+  pending = [];
+  if (width !== hello.width || height !== hello.height) {
+    width = canvas.width = hello.width;
+    height = canvas.height = hello.height;
+    fitToScreen();
+  }
+  loadSnapshot(ws).then(() => { retries = 0; }, (error) => {
+    console.error(error);
+    ws.close();
+  });
+}
+
+// ---- Painting ----
+
+function paint(x, y) {
+  if (!socket || socket.readyState !== WebSocket.OPEN || pending || Date.now() < readyAt) return;
+  socket.send(JSON.stringify({ x, y, color }));
+  startCooldown(cooldownMs);
+}
+
+function onRejected({ reason, retryMs }) {
+  startCooldown(retryMs);
+  if (reason !== 'cooldown') $('hint').textContent = 'Không tô được, hãy thử lại';
+}
+
+let cooldownTimer = 0;
+function startCooldown(ms) {
+  readyAt = Date.now() + ms;
+  clearInterval(cooldownTimer);
+  const tick = () => {
+    const left = readyAt - Date.now();
+    $('hint').textContent = left > 0 ? `Ô tiếp theo sau ${Math.ceil(left / 1000)} giây` : 'Sẵn sàng tô';
+    if (left <= 0) clearInterval(cooldownTimer);
+  };
+  cooldownTimer = setInterval(tick, 200);
+  tick();
+}
+
+// ---- Pan and zoom ----
+
+const view = { x: 0, y: 0, scale: 1 };
+
+function render() {
+  canvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+}
+
+function fitToScreen() {
+  view.scale = Math.min(innerWidth / width, innerHeight / height) * 0.95;
+  view.x = (innerWidth - width * view.scale) / 2;
+  view.y = (innerHeight - height * view.scale) / 2;
+  render();
+}
+
+function pixelAt(event) {
+  const x = Math.floor((event.clientX - view.x) / view.scale);
+  const y = Math.floor((event.clientY - view.y) / view.scale);
+  return x >= 0 && x < width && y >= 0 && y < height ? { x, y } : null;
+}
+
+viewport.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  const scale = Math.min(40, Math.max(0.2, view.scale * Math.exp(-event.deltaY * 0.0015)));
+  // Keep the point under the cursor in place.
+  view.x = event.clientX - (event.clientX - view.x) * (scale / view.scale);
+  view.y = event.clientY - (event.clientY - view.y) * (scale / view.scale);
+  view.scale = scale;
+  render();
+}, { passive: false });
+
+let drag = null;
+viewport.addEventListener('pointerdown', (event) => {
+  viewport.setPointerCapture(event.pointerId);
+  drag = { startX: event.clientX, startY: event.clientY, viewX: view.x, viewY: view.y, moved: false };
+});
+viewport.addEventListener('pointermove', (event) => {
+  const pixel = pixelAt(event);
+  $('position').textContent = pixel ? `${pixel.x}, ${pixel.y}` : '';
+  if (!drag) return;
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (Math.hypot(dx, dy) > 4) drag.moved = true;
+  if (drag.moved) {
+    view.x = drag.viewX + dx;
+    view.y = drag.viewY + dy;
+    render();
+  }
+});
+viewport.addEventListener('pointerup', (event) => {
+  const pixel = pixelAt(event);
+  if (drag && !drag.moved && pixel) paint(pixel.x, pixel.y);
+  drag = null;
+});
+viewport.addEventListener('pointercancel', () => { drag = null; });
+
+// ---- Start ----
+
+PALETTE.forEach((hex, index) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.style.background = hex;
+  button.setAttribute('role', 'radio');
+  button.setAttribute('aria-label', `Màu ${index} (${hex})`);
+  button.setAttribute('aria-checked', index === color);
+  button.onclick = () => {
+    $('palette').children[color].setAttribute('aria-checked', false);
+    color = index;
+    button.setAttribute('aria-checked', true);
+  };
+  $('palette').append(button);
+});
+connect();
