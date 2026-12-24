@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: CONNECTIONS=1000 PIXELS_PER_SEC=50 loadtest/run.sh
 # Paints random pixels, so start the app with its own canvas and a short cooldown:
-#   --canvas.key-prefix=loadtest --canvas.cooldown=1s
+#   --canvas.key-prefix=loadtest --canvas.cooldown=1s --canvas.limits.per-ip=false
 set -euo pipefail
 cd "$(dirname "$0")"
 

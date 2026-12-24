@@ -4,9 +4,12 @@ import java.io.IOException;
 import java.util.regex.Pattern;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
-import dev.pixelcanvas.canvas.Cooldown;
 import dev.pixelcanvas.canvas.PixelEvent;
 import dev.pixelcanvas.canvas.PixelPublisher;
+import dev.pixelcanvas.limit.ClientAddress;
+import dev.pixelcanvas.limit.ConnectionLimiter;
+import dev.pixelcanvas.limit.MessageBudget;
+import dev.pixelcanvas.limit.PaintLimiter;
 import dev.pixelcanvas.ws.Messages.Hello;
 import dev.pixelcanvas.ws.Messages.Place;
 import dev.pixelcanvas.ws.Messages.Rejected;
@@ -33,13 +36,19 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private static final String USER = "user";
 
+	private static final String ADDRESS = "address";
+
+	private static final String BUDGET = "budget";
+
 	private static final String CLIENT = "client";
 
 	private static final int COLORS = 16;
 
 	private final CanvasProperties properties;
 
-	private final Cooldown cooldown;
+	private final ConnectionLimiter connections;
+
+	private final PaintLimiter limiter;
 
 	private final PixelPublisher publisher;
 
@@ -49,10 +58,11 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final MeterRegistry meters;
 
-	CanvasWebSocketHandler(CanvasProperties properties, Cooldown cooldown, PixelPublisher publisher,
+	CanvasWebSocketHandler(CanvasProperties properties, ConnectionLimiter connections, PaintLimiter limiter, PixelPublisher publisher,
 			PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
 		this.properties = properties;
-		this.cooldown = cooldown;
+		this.connections = connections;
+		this.limiter = limiter;
 		this.publisher = publisher;
 		this.broadcaster = broadcaster;
 		this.json = json;
@@ -66,6 +76,14 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 			session.close(CloseStatus.POLICY_VIOLATION.withReason("missing or invalid uid"));
 			return;
 		}
+		String address = ClientAddress.key(session.getRemoteAddress());
+		if (!connections.tryAcquire(address)) {
+			count("too-many-connections");
+			session.close(CloseStatus.POLICY_VIOLATION.withReason("too many connections"));
+			return;
+		}
+		session.getAttributes().put(ADDRESS, address);
+		session.getAttributes().put(BUDGET, new MessageBudget());
 		session.getAttributes().put(USER, userId);
 		Hello hello = new Hello(properties.width(), properties.height(), properties.cooldown().toMillis());
 		session.getAttributes().put(CLIENT, broadcaster.add(session, message(hello)));
@@ -75,6 +93,12 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 	protected void handleTextMessage(WebSocketSession session, TextMessage message) {
 		CanvasClient client = (CanvasClient) session.getAttributes().get(CLIENT);
 		if (client == null) {
+			return;
+		}
+		if (!((MessageBudget) session.getAttributes().get(BUDGET)).spend()) {
+			count("flood");
+			session.getAttributes().remove(CLIENT); // ignore everything it still sends
+			client.closeInOrder(CloseStatus.POLICY_VIOLATION.withReason("too many messages"));
 			return;
 		}
 		Place place;
@@ -92,17 +116,21 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 
 		String userId = (String) session.getAttributes().get(USER);
+		String address = (String) session.getAttributes().get(ADDRESS);
 		try {
-			long remainingMs = cooldown.tryStart(userId);
-			if (remainingMs > 0) {
-				reject(client, "cooldown", remainingMs);
-			}
-			else if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()))) {
-				count("placed");
-			}
-			else {
-				reject(client, "unavailable", 0);
-				cooldown.cancel(userId);
+			PaintLimiter.Decision decision = limiter.tryPaint(userId, address);
+			switch (decision.outcome()) {
+				case USER_COOLDOWN -> reject(client, "cooldown", decision.retryMs());
+				case ADDRESS_LIMIT -> reject(client, "address-limit", decision.retryMs());
+				case ALLOWED -> {
+					if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()))) {
+						count("placed");
+					}
+					else {
+						reject(client, "unavailable", 0);
+						limiter.refund(userId, address);
+					}
+				}
 			}
 		}
 		catch (DataAccessException ex) {
@@ -114,6 +142,10 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 	@Override
 	public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
 		broadcaster.remove(session);
+		String address = (String) session.getAttributes().remove(ADDRESS);
+		if (address != null) {
+			connections.release(address);
+		}
 	}
 
 	private void reject(CanvasClient client, String reason, long retryMs) {

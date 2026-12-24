@@ -50,6 +50,9 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       CANVAS_KEYPREFIX: ${CANVAS_KEYPREFIX:-canvas}
       CANVAS_COOLDOWN: ${CANVAS_COOLDOWN:-5s}
+      CANVAS_LIMITS_PERIP: ${CANVAS_LIMITS_PERIP:-true}
+      # Take the client address from nginx. Only safe because nothing else can reach the nodes.
+      SERVER_FORWARD_HEADERS_STRATEGY: native
       JAVA_TOOL_OPTIONS: -Xmx512m
     mem_limit: 1g
     restart: on-failure # for example when Kafka is not reachable at startup

@@ -1,5 +1,6 @@
 package dev.pixelcanvas;
 
+import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -14,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
@@ -43,8 +45,20 @@ class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 	}
 
 	TestClient(int port, String uid) throws Exception {
-		this.session = new StandardWebSocketClient().execute(this, "ws://localhost:" + port + "/ws?uid=" + uid)
+		this(port, uid, new WebSocketHttpHeaders());
+	}
+
+	private TestClient(int port, String uid, WebSocketHttpHeaders headers) throws Exception {
+		this.session = new StandardWebSocketClient()
+			.execute(this, headers, URI.create("ws://localhost:" + port + "/ws?uid=" + uid))
 			.get(5, TimeUnit.SECONDS);
+	}
+
+	/** Sends the header that a proxy would add. */
+	static TestClient forwardedFor(int port, String ip) throws Exception {
+		WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
+		headers.add("X-Forwarded-For", ip);
+		return new TestClient(port, UUID.randomUUID().toString(), headers);
 	}
 
 	void send(String text) throws Exception {

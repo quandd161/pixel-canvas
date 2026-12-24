@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong giai đoạn 4 (độ bền) và phần tua lại lịch sử của **giai đoạn 5**. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong giai đoạn 4 (độ bền), và phần tua lại lịch sử cùng chống bot của **giai đoạn 5**. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -43,6 +43,10 @@ Trình duyệt ──> nginx ────┤           ├
 - **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
 - **Không sai màu khi hai người tô cùng một ô:** mọi node đọc cùng một log theo cùng thứ tự, và WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt.
 - **Tua lại lịch sử:** log được phục vụ theo từng khúc 100.000 ô ở `/api/history/{id}/{khúc}`. Khúc đã đầy không bao giờ đổi, nên được cache vĩnh viễn và chỉ đọc từ Kafka một lần. `id` gồm ID của topic, để cache không trả nhầm lịch sử của một canvas khác. Trình duyệt tải các khúc rồi tự phát lại.
+- **Chống bot bằng ba lớp,** lớp rẻ nhất chặn trước. Cấu hình ở `canvas.limits`:
+  1. Mỗi kết nối: gửi quá 20 message liền một lúc, hoặc quá 5 message/giây kéo dài, thì bị ngắt. Tính trong RAM, không gọi Redis.
+  2. Mỗi địa chỉ IP: tối đa 50 kết nối tới một node.
+  3. Mỗi địa chỉ IP trên toàn cụm: 20 ô liền một lúc, rồi 2 ô/giây. Thuật toán GCRA chạy trong Redis, cùng một bước atomic với cooldown. IPv6 tính theo khối /64.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
@@ -52,11 +56,11 @@ Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuato
 
 ```bash
 # một node
-java -Xmx1g -jar target/pixel-canvas-0.0.1-SNAPSHOT.jar --canvas.key-prefix=loadtest --canvas.cooldown=1s
+java -Xmx1g -jar target/pixel-canvas-0.0.1-SNAPSHOT.jar --canvas.key-prefix=loadtest --canvas.cooldown=1s --canvas.limits.per-ip=false
 CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 
 # cụm hai node; thêm RECONNECT=1 khi muốn tắt node giữa chừng
-CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s docker compose --profile cluster up -d --build --wait
+CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false docker compose --profile cluster up -d --build --wait
 URL=ws://localhost:8090/ws CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 ```
 
@@ -88,7 +92,9 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 - Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
 - Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
 - Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất. Thiếu Redis hoặc Kafka thì vẫn xem được canvas nhưng không tô được.
-- `uid` do trình duyệt tự sinh, nên cooldown chưa chống được bot.
+- `uid` vẫn do trình duyệt tự sinh. Để server cấp cũng không giúp gì, vì bot có thể xin thêm; giới hạn thật nằm ở địa chỉ IP. Bot có nhiều IP thì vẫn qua được, muốn chặn phải thêm CAPTCHA hoặc đăng nhập.
+- Người dùng chung một IP (trường học, mạng di động) dùng chung giới hạn 2 ô/giây.
+- Cụm tin header `X-Forwarded-For` từ nginx, nên không được mở cổng của node ra ngoài. Nếu đặt thêm CDN trước nginx thì phải cấu hình để nginx lấy đúng IP của client.
 
 ## Giai đoạn 2
 
@@ -220,7 +226,21 @@ Nút "Xem lại" phát toàn bộ lịch sử trong 20 giây, chia đều theo s
 
 Phát tới cuối cho ra canvas giống hệt canvas thật.
 
+### Chống bot (xong)
+
+`loadtest/bot.js` giả 200 người dùng từ một máy, mỗi người tô ngay khi hết cooldown, và giả IP trong header `X-Forwarded-For`. Tấn công 20 giây vào cụm hai node:
+
+| | Ô bot tô được | Kết nối bị từ chối |
+|:--|---:|---:|
+| Tắt giới hạn theo IP | 595 | 0 |
+| Bật giới hạn theo IP | 50 | 149 |
+
+Trong cả hai lần, một người dùng thật ở IP khác vẫn tô được bình thường. Ở 1000 kết nối và 500 ô/giây (tắt giới hạn theo IP), p99 là 121-145 ms, không thấy chậm đi so với giai đoạn 4.
+
+```bash
+docker run --rm -i --network pixel-canvas_default -e URL=ws://nginx/ws grafana/k6:2.4.0 run - < loadtest/bot.js
+```
+
 ### Còn lại
 
 - Heatmap: khu vực nào được tô nhiều nhất.
-- Chống bot.

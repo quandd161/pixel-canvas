@@ -103,12 +103,13 @@ function connect() {
     if (message.type === 'hello') onHello(ws, message);
     else if (message.type === 'rejected') onRejected(message);
   };
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     if (socket !== ws) return;
     socket = null;
     // Random delay, so that a server restart does not bring every client back at the same moment.
     const delay = Math.random() * Math.min(30000, 1000 * 2 ** retries++);
-    $('status').textContent = 'Mất kết nối, đang thử lại…';
+    $('status').textContent = event.code === 1008 // refused by the server
+      ? 'Quá nhiều kết nối hoặc thao tác, đang thử lại…' : 'Mất kết nối, đang thử lại…';
     setTimeout(connect, delay);
   };
 }
@@ -136,17 +137,17 @@ function paint(x, y) {
 }
 
 function onRejected({ reason, retryMs }) {
-  startCooldown(retryMs);
-  if (reason !== 'cooldown') $('hint').textContent = 'Không tô được, hãy thử lại';
+  startCooldown(retryMs, reason === 'address-limit' ? 'Mạng của bạn đang tô quá nhanh. ' : '');
+  if (retryMs === 0) $('hint').textContent = 'Không tô được, hãy thử lại';
 }
 
 let cooldownTimer = 0;
-function startCooldown(ms) {
+function startCooldown(ms, why = '') {
   readyAt = Date.now() + ms;
   clearInterval(cooldownTimer);
   const tick = () => {
     const left = readyAt - Date.now();
-    $('hint').textContent = left > 0 ? `Ô tiếp theo sau ${Math.ceil(left / 1000)} giây` : 'Sẵn sàng tô';
+    $('hint').textContent = left > 0 ? `${why}Ô tiếp theo sau ${Math.ceil(left / 1000)} giây` : 'Sẵn sàng tô';
     if (left <= 0) clearInterval(cooldownTimer);
   };
   cooldownTimer = setInterval(tick, 200);

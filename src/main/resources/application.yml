@@ -44,6 +44,11 @@ canvas:
   history-chunk-size: 100000
   flush-interval: 100ms # everything painted in this time goes out as one frame
   send-queue-frames: 50 # about 5 seconds behind at one frame per flush
+  limits:
+    per-ip: true
+    ip-interval: 500ms # as much as ten people who never miss a turn
+    ip-burst: 20
+    connections-per-ip: 50
 
 management:
   endpoints:
