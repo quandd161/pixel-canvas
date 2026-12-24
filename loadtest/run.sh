@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 args=()
-for name in URL CONNECTIONS PIXELS_PER_SEC RAMP_SEC DURATION_SEC VUS; do
+for name in URL CONNECTIONS PIXELS_PER_SEC RAMP_SEC DURATION_SEC VUS RECONNECT; do
   [[ -n "${!name:-}" ]] && args+=(-e "$name=${!name}")
 done
 

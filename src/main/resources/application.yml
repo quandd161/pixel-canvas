@@ -15,7 +15,13 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
       value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
       properties:
-        max.block.ms: 2000 # how long painting may wait when Kafka is unreachable
+        # When Kafka is down, tell the user after a few seconds instead of the default two minutes.
+        max.block.ms: 2000
+        request.timeout.ms: 2000
+        delivery.timeout.ms: 4000
+    admin:
+      fail-fast: true # without the topic a node cannot start
+      modify-topic-configs: true
     consumer:
       key-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
       value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
@@ -33,6 +39,8 @@ canvas:
   cooldown: 5s
   snapshot-max-age: 1s
   replay: 10s
+  checkpoint-interval: 5s
+  startup-timeout: 2m
   flush-interval: 100ms # everything painted in this time goes out as one frame
   send-queue-frames: 50 # about 5 seconds behind at one frame per flush
 

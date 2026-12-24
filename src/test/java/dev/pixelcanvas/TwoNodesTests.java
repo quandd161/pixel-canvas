@@ -8,11 +8,9 @@ import org.testcontainers.kafka.KafkaContainer;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Import;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 class TwoNodesTests {
 
-	private static ConfigurableApplicationContext secondNode;
+	private static ExtraNode secondNode;
 
 	@LocalServerPort
 	int firstPort;
@@ -30,10 +28,7 @@ class TwoNodesTests {
 	@BeforeAll
 	static void startSecondNode(@Autowired @Qualifier("redisContainer") GenericContainer<?> redis,
 			@Autowired KafkaContainer kafka) {
-		secondNode = new SpringApplicationBuilder(PixelCanvasApplication.class).run("--server.port=0",
-				"--spring.data.redis.host=" + redis.getHost(),
-				"--spring.data.redis.port=" + redis.getFirstMappedPort(),
-				"--spring.kafka.bootstrap-servers=" + kafka.getBootstrapServers());
+		secondNode = new ExtraNode(redis, kafka);
 	}
 
 	@AfterAll
@@ -89,7 +84,7 @@ class TwoNodesTests {
 	}
 
 	private static int secondPort() {
-		return secondNode.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+		return secondNode.port();
 	}
 
 }

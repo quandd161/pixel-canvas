@@ -4,10 +4,9 @@ import java.io.IOException;
 import java.util.regex.Pattern;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
-import dev.pixelcanvas.canvas.CanvasStore;
-import dev.pixelcanvas.canvas.PlaceResult;
-import dev.pixelcanvas.events.PixelEvent;
-import dev.pixelcanvas.events.PixelPublisher;
+import dev.pixelcanvas.canvas.Cooldown;
+import dev.pixelcanvas.canvas.PixelEvent;
+import dev.pixelcanvas.canvas.PixelPublisher;
 import dev.pixelcanvas.ws.Messages.Hello;
 import dev.pixelcanvas.ws.Messages.Place;
 import dev.pixelcanvas.ws.Messages.Rejected;
@@ -40,7 +39,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final CanvasProperties properties;
 
-	private final CanvasStore store;
+	private final Cooldown cooldown;
 
 	private final PixelPublisher publisher;
 
@@ -50,10 +49,10 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final MeterRegistry meters;
 
-	CanvasWebSocketHandler(CanvasProperties properties, CanvasStore store, PixelPublisher publisher,
+	CanvasWebSocketHandler(CanvasProperties properties, Cooldown cooldown, PixelPublisher publisher,
 			PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
 		this.properties = properties;
-		this.store = store;
+		this.cooldown = cooldown;
 		this.publisher = publisher;
 		this.broadcaster = broadcaster;
 		this.json = json;
@@ -92,22 +91,23 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 			return;
 		}
 
-		int index = properties.indexOf(place.x(), place.y());
-		PlaceResult result;
+		String userId = (String) session.getAttributes().get(USER);
 		try {
-			result = store.place((String) session.getAttributes().get(USER), index, place.color());
+			long remainingMs = cooldown.tryStart(userId);
+			if (remainingMs > 0) {
+				reject(client, "cooldown", remainingMs);
+			}
+			else if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()))) {
+				count("placed");
+			}
+			else {
+				reject(client, "unavailable", 0);
+				cooldown.cancel(userId);
+			}
 		}
 		catch (DataAccessException ex) {
-			log.warn("Redis failed while placing a pixel: {}", ex.toString());
+			log.debug("Redis failed while placing a pixel: {}", ex.toString());
 			reject(client, "unavailable", 0);
-			return;
-		}
-		switch (result) {
-			case PlaceResult.CoolingDown(long retryMs) -> reject(client, "cooldown", retryMs);
-			case PlaceResult.Placed(long seq) -> {
-				count("placed");
-				publisher.publish(new PixelEvent(index, place.color(), seq));
-			}
 		}
 	}
 

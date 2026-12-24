@@ -3,15 +3,15 @@ package dev.pixelcanvas.ws;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
-import dev.pixelcanvas.events.PixelEvent;
-import dev.pixelcanvas.events.PixelListener;
+import dev.pixelcanvas.canvas.PixelEvent;
+import dev.pixelcanvas.canvas.PixelListener;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -29,9 +29,9 @@ import org.springframework.web.socket.WebSocketSession;
  * per flush interval. The number of
  * socket writes depends on the number of clients only, not on how fast people paint.
  * <p>
- * A frame is binary, 3 bytes per pixel in big-endian order: 20 bits position, 4 bits colour. It
- * carries no sequence numbers. Instead, a write that is older than what was already sent for its
- * position is left out here, so a client only has to apply the frames in the order they arrive.
+ * A frame is binary, 3 bytes per pixel in big-endian order: 20 bits position, 4 bits colour. The
+ * pixels arrive here in the order of the log, so a client only has to apply the frames in the order
+ * they arrive.
  */
 @Component
 class PixelBroadcaster implements PixelListener {
@@ -55,9 +55,6 @@ class PixelBroadcaster implements PixelListener {
 
 	private List<PixelEvent> waiting = new ArrayList<>();
 
-	/** Per position the seq of the newest write that went into a frame. Used by flush() only. */
-	private final long[] sentSeq;
-
 	private final int queueFrames;
 
 	private final DistributionSummary pixelsPerFrame;
@@ -69,7 +66,6 @@ class PixelBroadcaster implements PixelListener {
 	PixelBroadcaster(CanvasProperties properties, MeterRegistry meters) {
 		this.replayNanos = properties.replay().toNanos();
 		this.queueFrames = properties.sendQueueFrames();
-		this.sentSeq = new long[properties.pixels()];
 		this.pixelsPerFrame = meters.summary("canvas.frame.pixels");
 		this.sent = meters.counter("canvas.frames.sent");
 		this.dropped = meters.counter("canvas.clients.dropped");
@@ -110,7 +106,6 @@ class PixelBroadcaster implements PixelListener {
 		}
 	}
 
-	/** Adds a pixel, already stored in Redis, to the next frame. */
 	@Override
 	public void onPixel(PixelEvent pixel) {
 		synchronized (waitingLock) {
@@ -129,9 +124,6 @@ class PixelBroadcaster implements PixelListener {
 			waiting = new ArrayList<>();
 		}
 		byte[] frame = encodeNewest(batch);
-		if (frame.length == 0) {
-			return;
-		}
 		pixelsPerFrame.record(frame.length / BYTES_PER_PIXEL);
 		// All clients share the bytes, but each needs a message of its own: sending moves the
 		// position of the message's buffer.
@@ -156,22 +148,16 @@ class PixelBroadcaster implements PixelListener {
 		}
 	}
 
-	/** Keeps the newest write per position, and only if it is newer than what earlier frames had. */
-	private byte[] encodeNewest(List<PixelEvent> batch) {
-		for (PixelEvent pixel : batch) {
-			sentSeq[pixel.index()] = Math.max(sentSeq[pixel.index()], pixel.seq());
-		}
-		byte[] frame = new byte[batch.size() * BYTES_PER_PIXEL];
-		int length = 0;
-		for (PixelEvent pixel : batch) {
-			if (pixel.seq() == sentSeq[pixel.index()]) {
-				int packed = pixel.index() << 4 | pixel.color();
-				frame[length++] = (byte) (packed >> 16);
-				frame[length++] = (byte) (packed >> 8);
-				frame[length++] = (byte) packed;
-			}
-		}
-		return Arrays.copyOf(frame, length);
+	/** Keeps only the last write per position. */
+	private static byte[] encodeNewest(List<PixelEvent> batch) {
+		Map<Integer, Integer> newest = LinkedHashMap.newLinkedHashMap(batch.size());
+		batch.forEach(pixel -> newest.put(pixel.index(), pixel.color()));
+		ByteBuffer frame = ByteBuffer.allocate(newest.size() * BYTES_PER_PIXEL);
+		newest.forEach((index, color) -> {
+			int packed = index << 4 | color;
+			frame.put((byte) (packed >> 16)).putShort((short) packed);
+		});
+		return frame.array();
 	}
 
 	/** Too slow or already gone. Either way it reconnects and loads a fresh snapshot. */

@@ -9,12 +9,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class CanvasController {
 
-	private final CanvasStore store;
+	private final CanvasReplica canvas;
 
 	private final CacheControl cacheControl;
 
-	CanvasController(CanvasStore store, CanvasProperties properties) {
-		this.store = store;
+	CanvasController(CanvasReplica canvas, CanvasProperties properties) {
+		this.canvas = canvas;
 		this.cacheControl = CacheControl.maxAge(properties.snapshotMaxAge()).cachePublic();
 	}
 
@@ -23,7 +23,7 @@ class CanvasController {
 		return ResponseEntity.ok()
 			.cacheControl(cacheControl)
 			.contentType(MediaType.APPLICATION_OCTET_STREAM)
-			.body(store.snapshot());
+			.body(canvas.snapshot());
 	}
 
 }

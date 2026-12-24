@@ -10,7 +10,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
-import dev.pixelcanvas.events.PixelEvent;
+import dev.pixelcanvas.canvas.PixelEvent;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -43,9 +43,9 @@ class PixelBroadcasterTests {
 	@Test
 	void sendsAllWaitingPixelsInOneFrameWithThreeBytesEach() throws Exception {
 		BlockingQueue<List<Pixel>> frames = connect("a");
-		broadcaster.onPixel(new PixelEvent(0, 0, 1));
-		broadcaster.onPixel(new PixelEvent(70_000, 9, 2));
-		broadcaster.onPixel(new PixelEvent(LAST_INDEX, 15, 3));
+		broadcaster.onPixel(new PixelEvent(0, 0));
+		broadcaster.onPixel(new PixelEvent(70_000, 9));
+		broadcaster.onPixel(new PixelEvent(LAST_INDEX, 15));
 
 		broadcaster.flush();
 		broadcaster.flush(); // nothing new, so no second frame
@@ -55,29 +55,24 @@ class PixelBroadcasterTests {
 	}
 
 	@Test
-	void leavesOutWritesThatAreOlderThanAnotherOneForTheSamePosition() throws Exception {
+	void sendsOnlyTheLastOfSeveralWritesToOnePosition() throws Exception {
 		BlockingQueue<List<Pixel>> frames = connect("a");
-		broadcaster.onPixel(new PixelEvent(5, 1, 11));
-		broadcaster.onPixel(new PixelEvent(5, 2, 10)); // late, same frame
+		broadcaster.onPixel(new PixelEvent(5, 1));
+		broadcaster.onPixel(new PixelEvent(6, 2));
+		broadcaster.onPixel(new PixelEvent(5, 3));
 		broadcaster.flush();
-		assertThat(next(frames)).containsExactly(new Pixel(5, 1));
-
-		broadcaster.onPixel(new PixelEvent(5, 3, 9)); // late, after a newer one was sent
-		broadcaster.flush();
-		broadcaster.onPixel(new PixelEvent(5, 4, 12));
-		broadcaster.flush();
-		assertThat(next(frames)).containsExactly(new Pixel(5, 4));
+		assertThat(next(frames)).containsExactlyInAnyOrder(new Pixel(5, 3), new Pixel(6, 2));
 	}
 
 	@Test
 	void aNewClientFirstReceivesTheRecentPixelsInOrder() throws Exception {
-		broadcaster.onPixel(new PixelEvent(1, 1, 1));
+		broadcaster.onPixel(new PixelEvent(1, 1));
 		broadcaster.flush();
-		broadcaster.onPixel(new PixelEvent(1, 2, 2));
+		broadcaster.onPixel(new PixelEvent(1, 2));
 		broadcaster.flush();
 
 		BlockingQueue<List<Pixel>> frames = connect("late");
-		broadcaster.onPixel(new PixelEvent(3, 3, 3));
+		broadcaster.onPixel(new PixelEvent(3, 3));
 		broadcaster.flush();
 
 		assertThat(next(frames)).containsExactly(new Pixel(1, 1), new Pixel(1, 2));
@@ -87,7 +82,7 @@ class PixelBroadcasterTests {
 	@Test
 	void pixelsOlderThanTheReplayPeriodAreNotRepeated() throws Exception {
 		broadcaster = broadcaster(Duration.ofMillis(20));
-		broadcaster.onPixel(new PixelEvent(1, 1, 1));
+		broadcaster.onPixel(new PixelEvent(1, 1));
 		broadcaster.flush();
 		Thread.sleep(50);
 
@@ -101,8 +96,8 @@ class PixelBroadcasterTests {
 			clients.add(connect("client-" + i));
 		}
 
-		broadcaster.onPixel(new PixelEvent(1, 1, 1));
-		broadcaster.onPixel(new PixelEvent(2, 2, 2));
+		broadcaster.onPixel(new PixelEvent(1, 1));
+		broadcaster.onPixel(new PixelEvent(2, 2));
 		broadcaster.flush();
 
 		for (BlockingQueue<List<Pixel>> frames : clients) {
@@ -123,7 +118,7 @@ class PixelBroadcasterTests {
 
 		// The stuck client holds one message in its blocked write and QUEUE_FRAMES in its queue.
 		for (int i = 0; i < QUEUE_FRAMES + 2; i++) {
-			broadcaster.onPixel(new PixelEvent(i, 1, i + 1));
+			broadcaster.onPixel(new PixelEvent(i, 1));
 			broadcaster.flush();
 			assertThat(next(healthy)).containsExactly(new Pixel(i, 1));
 		}
@@ -135,7 +130,7 @@ class PixelBroadcasterTests {
 
 	private PixelBroadcaster broadcaster(Duration replay) {
 		return new PixelBroadcaster(
-				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, QUEUE_FRAMES), meters);
+				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, QUEUE_FRAMES), meters);
 	}
 
 	/** Connects a client that, like a real session, consumes the buffer of each message it sends. */

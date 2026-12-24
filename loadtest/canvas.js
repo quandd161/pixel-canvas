@@ -12,6 +12,8 @@ const PIXELS_PER_SEC = Number(__ENV.PIXELS_PER_SEC || 50);
 const RAMP_SEC = Number(__ENV.RAMP_SEC || 10);
 const DURATION_SEC = Number(__ENV.DURATION_SEC || 30);
 const VUS = Math.min(Number(__ENV.VUS || 50), CONNECTIONS);
+// Set RECONNECT=1 to stop nodes during the test: closed connections are opened again.
+const RECONNECT = __ENV.RECONNECT === '1';
 const SIZE = 1000;
 const COLORS = 16;
 
@@ -22,6 +24,7 @@ const observed = new Counter('pixels_observed');
 const lost = new Counter('pixels_lost');
 const painted = new Counter('pixels_sent');
 const rejected = new Counter('pixels_rejected');
+const reconnectTime = new Trend('reconnect_ms');
 const unexpectedCloses = new Counter('unexpected_closes');
 
 export const options = {
@@ -36,9 +39,11 @@ export const options = {
   summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     paint_to_seen_ms: ['p(99)<300'],
-    unexpected_closes: ['count==0'],
-    pixels_rejected: ['count==0'],
-    pixels_lost: ['count==0'],
+    ...(RECONNECT ? {} : {
+      unexpected_closes: ['count==0'],
+      pixels_rejected: ['count==0'],
+      pixels_lost: ['count==0'],
+    }),
   },
 };
 
@@ -102,12 +107,13 @@ function checkCooldown(cooldownMs) {
 }
 
 function open(i, countFrame) {
-  const ws = new WebSocket(`${URL}?uid=load-${__VU}-${i}-${startedAt}`);
-  ws.binaryType = 'arraybuffer';
+  let ws;
   let closing = false;
+  let closedAt = 0;
   let painter = null;
 
   const paint = () => {
+    if (ws.readyState !== 1) return; // reconnecting
     painted.add(1);
     const index = nextPosition();
     const color = Math.floor(Math.random() * COLORS);
@@ -115,35 +121,47 @@ function open(i, countFrame) {
     ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));
   };
 
-  ws.onopen = () => {
-    // Everyone starts painting after the ramp, spread evenly over one interval.
-    const firstPaint = measureFrom - Date.now() + Math.random() * paintEveryMs;
-    // A timer beyond the end would keep k6 running, and holding its memory, until it fires.
-    if (Date.now() + firstPaint < endAt) {
-      setTimeout(() => {
-        if (closing) return;
-        paint();
-        painter = setInterval(paint, paintEveryMs);
-      }, Math.max(1, firstPaint));
-    }
+  const connect = () => {
+    ws = new WebSocket(`${URL}?uid=load-${__VU}-${i}-${startedAt}`);
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = (event) => {
+      countFrame();
+      if (typeof event.data === 'string') {
+        const message = JSON.parse(event.data);
+        if (message.type === 'rejected') rejected.add(1);
+        else if (message.type === 'hello') {
+          checkCooldown(message.cooldownMs);
+          if (closedAt) reconnectTime.add(Date.now() - closedAt);
+          closedAt = 0;
+        }
+      } else if (i === 0) {
+        measure(new Uint8Array(event.data));
+      }
+    };
+    ws.onclose = () => {
+      if (closing) return;
+      if (closedAt === 0) {
+        unexpectedCloses.add(1);
+        closedAt = Date.now();
+      }
+      if (RECONNECT) setTimeout(connect, Math.random() * 1000); // like the browser does
+    };
+  };
+  connect();
+
+  // Everyone starts painting after the ramp, spread evenly over one interval.
+  const firstPaint = measureFrom - Date.now() + Math.random() * paintEveryMs;
+  // A timer beyond the end would keep k6 running, and holding its memory, until it fires.
+  if (Date.now() + firstPaint < endAt) {
     setTimeout(() => {
-      closing = true;
-      if (painter) clearInterval(painter);
-      ws.close();
-    }, Math.max(1, endAt - Date.now()));
-  };
-  ws.onmessage = (event) => {
-    countFrame();
-    if (typeof event.data === 'string') {
-      const message = JSON.parse(event.data);
-      if (message.type === 'rejected') rejected.add(1);
-      else if (message.type === 'hello') checkCooldown(message.cooldownMs);
-    } else if (i === 0) {
-      measure(new Uint8Array(event.data));
-    }
-  };
-  ws.onclose = () => {
+      if (closing) return;
+      paint();
+      painter = setInterval(paint, paintEveryMs);
+    }, Math.max(1, firstPaint));
+  }
+  setTimeout(() => {
+    closing = true;
     if (painter) clearInterval(painter);
-    if (!closing) unexpectedCloses.add(1);
-  };
+    ws.close();
+  }, Math.max(1, endAt - Date.now()));
 }

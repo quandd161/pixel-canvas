@@ -1,0 +1,197 @@
+package dev.pixelcanvas.canvas;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
+import org.apache.kafka.common.TopicPartition;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.dao.DataAccessException;
+import org.springframework.kafka.core.ConsumerFactory;
+import org.springframework.kafka.listener.ContainerProperties;
+import org.springframework.kafka.listener.ContainerProperties.AckMode;
+import org.springframework.kafka.listener.KafkaMessageListenerContainer;
+import org.springframework.kafka.listener.MessageListener;
+import org.springframework.kafka.support.TopicPartitionOffset;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * This node's copy of the canvas, built by reading the log. Every node reads the whole log directly,
+ * not in a consumer group: a group would split the pixels between the nodes.
+ * <p>
+ * It starts before the web server, and starting blocks until the copy has caught up with the log. So
+ * a node never serves an old canvas.
+ */
+@Component
+public class CanvasReplica implements SmartLifecycle {
+
+	private static final Logger log = LoggerFactory.getLogger(CanvasReplica.class);
+
+	private static final Duration KAFKA_TIMEOUT = Duration.ofSeconds(10);
+
+	private final ConsumerFactory<byte[], byte[]> consumers;
+
+	private final CheckpointStore checkpoints;
+
+	private final PixelListener listener;
+
+	private final CanvasProperties properties;
+
+	private final TopicPartition partition;
+
+	private volatile KafkaMessageListenerContainer<byte[], byte[]> container;
+
+	/** Guarded by this, like nextOffset. */
+	private byte[] pixels;
+
+	private long nextOffset;
+
+	private volatile long savedOffset;
+
+	CanvasReplica(ConsumerFactory<byte[], byte[]> consumers, CheckpointStore checkpoints, PixelListener listener,
+			CanvasProperties properties) {
+		this.consumers = consumers;
+		this.checkpoints = checkpoints;
+		this.listener = listener;
+		this.properties = properties;
+		this.partition = new TopicPartition(properties.topic(), 0);
+	}
+
+	/** The packed canvas: 4 bits per pixel, the even position in the high half of each byte. */
+	public synchronized byte[] snapshot() {
+		return pixels.clone();
+	}
+
+	@Override
+	public void start() {
+		long started = System.nanoTime();
+		// Read at least the replay period again, even if the checkpoint is newer: the first clients
+		// of this node need those pixels too.
+		long replayFrom = System.currentTimeMillis() - properties.replay().toMillis();
+		Checkpoint checkpoint = loadCheckpoint();
+		long end;
+		long from;
+		try (Consumer<byte[], byte[]> consumer = consumers.createConsumer()) {
+			end = consumer.endOffsets(Set.of(partition), KAFKA_TIMEOUT).get(partition);
+			long begin = consumer.beginningOffsets(Set.of(partition), KAFKA_TIMEOUT).get(partition);
+			OffsetAndTimestamp recent = consumer.offsetsForTimes(Map.of(partition, replayFrom), KAFKA_TIMEOUT)
+				.get(partition);
+			if (checkpoint.nextOffset() > end) {
+				log.warn("The checkpoint is ahead of the log, so the log is a new one. Starting from its beginning.");
+				checkpoints.delete();
+				checkpoint = new Checkpoint(checkpoint.pixels(), 0);
+			}
+			from = Math.max(begin, Math.min(checkpoint.nextOffset(), recent == null ? end : recent.offset()));
+		}
+		synchronized (this) {
+			pixels = checkpoint.pixels();
+			nextOffset = from;
+			savedOffset = checkpoint.nextOffset();
+		}
+
+		ContainerProperties settings = new ContainerProperties(
+				new TopicPartitionOffset(partition.topic(), partition.partition(), from));
+		settings.setAckMode(AckMode.MANUAL); // and never acknowledge: the checkpoint has the offset
+		settings.setMessageListener((MessageListener<byte[], byte[]>) record -> apply(record, replayFrom));
+		container = new KafkaMessageListenerContainer<>(consumers, settings);
+		container.start();
+		awaitOffset(end);
+		log.info("Canvas ready after reading {} pixels in {} ms", end - from,
+				Duration.ofNanos(System.nanoTime() - started).toMillis());
+	}
+
+	private Checkpoint loadCheckpoint() {
+		try {
+			return checkpoints.load();
+		}
+		catch (DataAccessException ex) {
+			log.warn("No checkpoint, rebuilding the canvas from the log: {}", ex.toString());
+			return new Checkpoint(new byte[properties.snapshotBytes()], 0);
+		}
+	}
+
+	private void apply(ConsumerRecord<byte[], byte[]> record, long replayFrom) {
+		PixelEvent pixel = PixelEvent.fromBytes(record.value());
+		synchronized (this) {
+			if (record.offset() < nextOffset) {
+				return;
+			}
+			if (pixel.index() < properties.pixels()) { // the canvas may have been larger once
+				int at = pixel.index() / 2;
+				pixels[at] = (byte) (pixel.index() % 2 == 0 ? pixel.color() << 4 | pixels[at] & 0x0F
+						: pixels[at] & 0xF0 | pixel.color());
+			}
+			nextOffset = record.offset() + 1;
+			notifyAll();
+		}
+		// While rebuilding from the log, clients are only interested in the most recent part.
+		if (record.timestamp() >= replayFrom && pixel.index() < properties.pixels()) {
+			listener.onPixel(pixel);
+		}
+	}
+
+	private synchronized void awaitOffset(long end) {
+		long deadline = System.nanoTime() + properties.startupTimeout().toNanos();
+		try {
+			while (nextOffset < end) {
+				long remaining = Duration.ofNanos(deadline - System.nanoTime()).toMillis();
+				if (remaining <= 0) {
+					throw new IllegalStateException(
+							"Read the log only up to %d of %d within the startup timeout".formatted(nextOffset, end));
+				}
+				wait(remaining);
+			}
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while reading the log", ex);
+		}
+	}
+
+	/**
+	 * A fixed rate gives this a thread of its own. With a fixed delay it would share one with sending
+	 * frames, and an unreachable Redis would hold those up.
+	 */
+	@Scheduled(fixedRateString = "${canvas.checkpoint-interval}")
+	void saveCheckpoint() {
+		Checkpoint checkpoint;
+		synchronized (this) {
+			if (!isRunning() || nextOffset <= savedOffset) {
+				return;
+			}
+			checkpoint = new Checkpoint(pixels.clone(), nextOffset);
+		}
+		try {
+			checkpoints.save(checkpoint);
+			savedOffset = checkpoint.nextOffset();
+		}
+		catch (DataAccessException ex) {
+			log.warn("Saving a checkpoint failed: {}", ex.toString());
+		}
+	}
+
+	@Override
+	public void stop() {
+		saveCheckpoint();
+		container.stop();
+	}
+
+	@Override
+	public boolean isRunning() {
+		return container != null && container.isRunning();
+	}
+
+	@Override
+	public int getPhase() {
+		return WebServerApplicationContext.START_STOP_LIFECYCLE_PHASE - 1;
+	}
+
+}

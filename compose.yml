@@ -52,6 +52,7 @@ services:
       CANVAS_COOLDOWN: ${CANVAS_COOLDOWN:-5s}
       JAVA_TOOL_OPTIONS: -Xmx512m
     mem_limit: 1g
+    restart: on-failure # for example when Kafka is not reachable at startup
     depends_on:
       redis:
         condition: service_healthy

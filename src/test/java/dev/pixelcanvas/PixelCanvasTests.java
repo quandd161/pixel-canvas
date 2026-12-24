@@ -105,9 +105,7 @@ class PixelCanvasTests {
 	}
 
 	private int colorAt(int x, int y) throws Exception {
-		int index = y * WIDTH + x;
-		byte pair = snapshot().body()[index / 2];
-		return index % 2 == 0 ? (pair >> 4) & 0xF : pair & 0xF;
+		return ExtraNode.colorAt(port, x, y);
 	}
 
 	private TestClient connect() throws Exception {

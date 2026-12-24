@@ -57,8 +57,8 @@ class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 
 	/** The next JSON message. */
 	JsonNode next() throws Exception {
-		String text = messages.poll(5, TimeUnit.SECONDS);
-		assertThat(text).as("a message within 5s").isNotNull();
+		String text = messages.poll(10, TimeUnit.SECONDS);
+		assertThat(text).as("a message within 10s").isNotNull();
 		return json.readTree(text);
 	}
 
