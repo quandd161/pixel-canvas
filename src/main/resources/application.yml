@@ -49,3 +49,8 @@ management:
     web:
       exposure:
         include: health,metrics,prometheus
+
+logging:
+  level:
+    # It logs every single pixel that fails. PixelPublisher logs the start of an outage instead.
+    org.springframework.kafka.support.LoggingProducerListener: off

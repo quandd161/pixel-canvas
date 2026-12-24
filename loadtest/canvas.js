@@ -111,13 +111,15 @@ function open(i, countFrame) {
   let closing = false;
   let closedAt = 0;
   let painter = null;
+  let lastPainted = 0;
 
   const paint = () => {
     if (ws.readyState !== 1) return; // reconnecting
     painted.add(1);
     const index = nextPosition();
     const color = Math.floor(Math.random() * COLORS);
-    if (i !== 0) inFlight.set(index << 4 | color, Date.now());
+    lastPainted = index << 4 | color;
+    if (i !== 0) inFlight.set(lastPainted, Date.now());
     ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));
   };
 
@@ -128,7 +130,10 @@ function open(i, countFrame) {
       countFrame();
       if (typeof event.data === 'string') {
         const message = JSON.parse(event.data);
-        if (message.type === 'rejected') rejected.add(1);
+        if (message.type === 'rejected') {
+          rejected.add(1);
+          inFlight.delete(lastPainted); // refused, so not lost
+        }
         else if (message.type === 'hello') {
           checkCooldown(message.cooldownMs);
           if (closedAt) reconnectTime.add(Date.now() - closedAt);

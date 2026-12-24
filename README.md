@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong **giai đoạn 3** (nhiều node). Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong **giai đoạn 4** (độ bền). Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -27,20 +27,21 @@ docker compose --profile cluster rm -sf app nginx       # tắt cụm, giữ Red
 ## Kiến trúc
 
 ```
-                          ┌─> node 1 ─┐  ghi ô    ┌─> Redis: canvas, seq, cooldown
-Trình duyệt ──> nginx ────┤           ├───────────┤
-                          └─> node 2 ─┘           └─> Kafka: mọi ô vừa ghi
+                          ┌─> node 1 ─┐  1. cooldown ──> Redis
+Trình duyệt ──> nginx ────┤           ├
+                          └─> node 2 ─┘  2. ghi ô ─────> Kafka (nguồn sự thật)
                                  ^                          │
-                                 └── mỗi node đọc tất cả ───┘
+                                 └── 3. mỗi node đọc tất cả ┘
 ```
 
-- **Nhiều node:** mỗi ô ghi xong được đưa vào Kafka. Mọi node đọc toàn bộ topic rồi gửi cho client của mình. Không dùng consumer group, vì group sẽ *chia* ô cho các node.
-- **Canvas** là một chuỗi Redis, 4 bit mỗi ô (16 màu), tổng 500 KB.
-- **`place-pixel.lua`** kiểm tra cooldown, ghi ô và tăng `seq` trong một bước atomic.
+- **Log trong Kafka là canvas.** Một ô được coi là đã tô khi nằm trong log, và thứ tự trong log quyết định ô nào mới hơn. Mọi thứ khác đều dựng lại được từ log. Topic có một partition (để có một thứ tự duy nhất) và được giữ mãi mãi.
+- **Mỗi node giữ canvas trong RAM** (4 bit mỗi ô, 500 KB) bằng cách đọc log, và phục vụ snapshot từ đó. Không dùng consumer group, vì group sẽ *chia* ô cho các node.
+- **Redis** giữ cooldown và một checkpoint, lưu mỗi 5 giây nếu canvas thay đổi. Checkpoint chỉ giúp node khởi động nhanh, mất cũng không sao.
+- **Node chỉ nhận client khi đã đọc hết log**, nên không bao giờ phục vụ canvas cũ.
 - **Không hụt ô khi mới vào:** server đăng ký client rồi mới gửi `hello`, client nhận `hello` rồi mới tải snapshot. Update đến trong lúc tải được giữ lại và áp dụng sau.
 - **Snapshot được cache 1 giây:** khi nhiều người vào cùng lúc, chỉ khoảng một request mỗi giây tới app. Snapshot cũ có thể thiếu những ô mới nhất, nên ngay sau `hello` node gửi lại các ô của 10 giây gần nhất (`canvas.replay`).
 - **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
-- **Không sai màu khi update đến lộn thứ tự:** server nhớ `seq` mới nhất đã gửi của từng ô và bỏ update cũ hơn. WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt, không cần nhận `seq`.
+- **Không sai màu khi hai người tô cùng một ô:** mọi node đọc cùng một log theo cùng thứ tự, và WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
@@ -53,7 +54,7 @@ Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuato
 java -Xmx1g -jar target/pixel-canvas-0.0.1-SNAPSHOT.jar --canvas.key-prefix=loadtest --canvas.cooldown=1s
 CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 
-# cụm hai node
+# cụm hai node; thêm RECONNECT=1 khi muốn tắt node giữa chừng
 CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s docker compose --profile cluster up -d --build --wait
 URL=ws://localhost:8090/ws CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 ```
@@ -79,10 +80,11 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 ## Giới hạn đã biết
 
 - Chưa đo mức 10.000 kết nối.
-- Server giữ `seq` đã gửi trong bộ nhớ: nếu xóa canvas trong Redis thì phải khởi động lại mọi node.
-- Ghi Redis và ghi Kafka là hai bước rời nhau. Nếu Kafka lỗi, hoặc Redis ghi xong nhưng trả lời quá 2 giây, ô đã nằm trên canvas nhưng không được broadcast. Người khác chỉ thấy ô khi tải lại trang. Metric: `canvas_publish_failed_total`.
-- Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất.
-- nginx tìm địa chỉ các node một lần lúc khởi động: thêm node thì phải khởi động lại nginx.
+- Tô ô là at-most-once: ô đang trên đường tới một node vừa chết sẽ mất, và người tô không được báo.
+- Hiếm khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất.
+- Log chỉ có thêm chứ không bớt. Đo được khoảng 12 byte mỗi ô khi ghi theo lô lớn; ghi lẻ thì tốn hơn.
+- Xóa topic Kafka thì phải khởi động lại mọi node.
+- Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất. Thiếu Redis hoặc Kafka thì vẫn xem được canvas nhưng không tô được.
 - `uid` do trình duyệt tự sinh, nên cooldown chưa chống được bot.
 
 ## Giai đoạn 2
@@ -177,6 +179,28 @@ Hai node sau nginx, tất cả chung một máy với k6. Mỗi mức đo một 
 - Ở 1000 kết nối thì tổng CPU cao hơn một node: mỗi node đều phải đọc và đóng gói mọi ô.
 - Kiểm tra tính đúng đắn: 4 trình duyệt vào giữa lúc cụm chịu tải 500 ô/giây. Khi tải dừng, cả 4 khớp với Redis ở toàn bộ 1.000.000 ô.
 
-## Giai đoạn 4
+## Giai đoạn 4: độ bền (xong)
 
-Độ bền: tắt một node khi đang tải cao, cho nhiều client kết nối lại cùng lúc, và dựng lại canvas từ Kafka khi mất Redis.
+Trước đó mỗi ô được ghi vào Redis rồi mới vào Kafka. Nếu hỏng ở giữa, ô nằm trên canvas mà người khác không thấy. Giờ chỉ ghi một nơi là Kafka.
+
+Thử trên cụm hai node, 2000 kết nối, 200 ô/giây:
+
+| Sự cố | Ô đã gửi | Bị từ chối (có báo) | Có trong log | Mất âm thầm |
+|:--|---:|---:|---:|---:|
+| `docker kill` một node | 4378 | 0 | 4376 | 2 |
+| Xóa sạch Redis, sau đó dừng Kafka 6 giây | 5192 | 1139 | 4053 | 0 |
+
+- **Giết node:** 1000 client bị ngắt đều kết nối lại sang node kia, p99 là 1,0 giây. Hai ô bị mất đang trên đường tới node vừa chết. Node bật lại mất khoảng 9 giây để sẵn sàng.
+- Sau mỗi sự cố, canvas của hai node giống hệt nhau.
+- **Dựng lại từ log:** 5 triệu ô trong 2,1 giây, ra canvas giống hệt bản dùng checkpoint.
+
+Hiệu năng khi không có sự cố, k6 chung máy, 12 giây:
+
+| Kết nối | Ô/giây | p99 giai đoạn 3 | p99 giai đoạn 4 |
+|---:|---:|---:|---:|
+| 1000 | 500 | 119 ms | 121 ms |
+| 5000 | 50 | 184 ms | 191 ms |
+
+## Giai đoạn 5
+
+Tính năng: tua lại lịch sử bức tranh từ log, heatmap, chống bot.
