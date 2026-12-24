@@ -1,6 +1,8 @@
 package dev.pixelcanvas.ws;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
@@ -14,6 +16,7 @@ import dev.pixelcanvas.ws.Messages.Hello;
 import dev.pixelcanvas.ws.Messages.Place;
 import dev.pixelcanvas.ws.Messages.Rejected;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -78,7 +81,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 		String address = ClientAddress.key(session.getRemoteAddress());
 		if (!connections.tryAcquire(address)) {
-			count("too-many-connections");
+			countRefusedClient("too-many-connections");
 			session.close(CloseStatus.POLICY_VIOLATION.withReason("too many connections"));
 			return;
 		}
@@ -96,22 +99,23 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 			return;
 		}
 		if (!((MessageBudget) session.getAttributes().get(BUDGET)).spend()) {
-			count("flood");
+			countRefusedClient("flood");
 			session.getAttributes().remove(CLIENT); // ignore everything it still sends
 			client.closeInOrder(CloseStatus.POLICY_VIOLATION.withReason("too many messages"));
 			return;
 		}
+		long startedAt = System.nanoTime();
 		Place place;
 		try {
 			place = json.readValue(message.getPayload(), Place.class);
 		}
 		catch (JacksonException ex) {
-			reject(client, "invalid", 0);
+			reject(client, "invalid", 0, startedAt);
 			return;
 		}
 		if (place == null || place.x() < 0 || place.x() >= properties.width() || place.y() < 0
 				|| place.y() >= properties.height() || place.color() < 0 || place.color() >= COLORS) {
-			reject(client, "invalid", 0);
+			reject(client, "invalid", 0, startedAt);
 			return;
 		}
 
@@ -120,14 +124,14 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		try {
 			PaintLimiter.Decision decision = limiter.tryPaint(userId, address);
 			switch (decision.outcome()) {
-				case USER_COOLDOWN -> reject(client, "cooldown", decision.retryMs());
-				case ADDRESS_LIMIT -> reject(client, "address-limit", decision.retryMs());
+				case USER_COOLDOWN -> reject(client, "cooldown", decision.retryMs(), startedAt);
+				case ADDRESS_LIMIT -> reject(client, "address-limit", decision.retryMs(), startedAt);
 				case ALLOWED -> {
 					if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()))) {
-						count("placed");
+						recordPlace("placed", startedAt);
 					}
 					else {
-						reject(client, "unavailable", 0);
+						reject(client, "unavailable", 0, startedAt);
 						limiter.refund(userId, address);
 					}
 				}
@@ -135,7 +139,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 		catch (DataAccessException ex) {
 			log.debug("Redis failed while placing a pixel: {}", ex.toString());
-			reject(client, "unavailable", 0);
+			reject(client, "unavailable", 0, startedAt);
 		}
 	}
 
@@ -148,8 +152,8 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 	}
 
-	private void reject(CanvasClient client, String reason, long retryMs) {
-		count(reason);
+	private void reject(CanvasClient client, String reason, long retryMs, long startedAt) {
+		recordPlace(reason, startedAt);
 		broadcaster.send(client, message(new Rejected(reason, retryMs)));
 	}
 
@@ -157,8 +161,18 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		return new TextMessage(json.writeValueAsString(payload));
 	}
 
-	private void count(String result) {
-		meters.counter("canvas.place", "result", result).increment();
+	/** How long the user waited for an answer. A histogram, because percentiles of nodes cannot be added up. */
+	private void recordPlace(String result, long startedAt) {
+		Timer.builder("canvas.place")
+			.tag("result", result)
+			.publishPercentileHistogram()
+			.maximumExpectedValue(Duration.ofSeconds(10))
+			.register(meters)
+			.record(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS);
+	}
+
+	private void countRefusedClient(String reason) {
+		meters.counter("canvas.clients.refused", "reason", reason).increment();
 	}
 
 }

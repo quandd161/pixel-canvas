@@ -3,7 +3,10 @@ package dev.pixelcanvas.canvas;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
@@ -65,13 +68,20 @@ public class CanvasReplica implements SmartLifecycle {
 
 	private volatile long savedOffset;
 
+	/** From painting a pixel, on any node, until this node has it. The clocks of the nodes must agree. */
+	private final Timer delay;
+
 	CanvasReplica(ConsumerFactory<byte[], byte[]> consumers, CheckpointStore checkpoints, PixelListener listener,
-			CanvasProperties properties) {
+			CanvasProperties properties, MeterRegistry meters) {
 		this.consumers = consumers;
 		this.checkpoints = checkpoints;
 		this.listener = listener;
 		this.properties = properties;
 		this.partition = new TopicPartition(properties.topic(), 0);
+		this.delay = Timer.builder("canvas.log.delay")
+			.publishPercentileHistogram()
+			.maximumExpectedValue(Duration.ofSeconds(10))
+			.register(meters);
 	}
 
 	/** The packed canvas: 4 bits per pixel, the even position in the high half of each byte. */
@@ -120,7 +130,7 @@ public class CanvasReplica implements SmartLifecycle {
 		ContainerProperties settings = new ContainerProperties(
 				new TopicPartitionOffset(partition.topic(), partition.partition(), from));
 		settings.setAckMode(AckMode.MANUAL); // and never acknowledge: the checkpoint has the offset
-		settings.setMessageListener((MessageListener<byte[], byte[]>) record -> apply(record, replayFrom));
+		settings.setMessageListener((MessageListener<byte[], byte[]>) record -> apply(record, replayFrom, end));
 		container = new KafkaMessageListenerContainer<>(consumers, settings);
 		container.start();
 		awaitOffset(end);
@@ -138,7 +148,7 @@ public class CanvasReplica implements SmartLifecycle {
 		}
 	}
 
-	private void apply(ConsumerRecord<byte[], byte[]> record, long replayFrom) {
+	private void apply(ConsumerRecord<byte[], byte[]> record, long replayFrom, long liveFrom) {
 		PixelEvent pixel = PixelEvent.fromBytes(record.value());
 		synchronized (this) {
 			if (record.offset() < nextOffset) {
@@ -154,6 +164,9 @@ public class CanvasReplica implements SmartLifecycle {
 			}
 			nextOffset = record.offset() + 1;
 			notifyAll();
+		}
+		if (record.offset() >= liveFrom) { // the ones before were painted while this node was not running
+			delay.record(Math.max(0, System.currentTimeMillis() - record.timestamp()), TimeUnit.MILLISECONDS);
 		}
 		// While rebuilding from the log, clients are only interested in the most recent part.
 		if (record.timestamp() >= replayFrom && pixel.index() < properties.pixels()) {

@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 5s # short, because a failover takes only a few seconds
+  evaluation_interval: 5s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and
+  # with it from here, so "up == 0" does not last. That is why the alert counts the nodes.
+  - job_name: app
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [app]
+        type: A
+        port: 8080
+        refresh_interval: 5s
+
+  # One exporter asks every Redis. The list differs between compose.yml and compose.ha.yml.
+  - job_name: redis
+    metrics_path: /scrape
+    file_sd_configs:
+      - files: [/etc/prometheus/redis-targets.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        regex: "([^:]+).*"
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121

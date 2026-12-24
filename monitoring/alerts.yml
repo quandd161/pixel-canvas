@@ -1,0 +1,45 @@
+# Shown by Prometheus and on the dashboard. To be notified as well, add an Alertmanager.
+# The first two are about what users notice, the others about what could fail next.
+groups:
+  - name: pixel-canvas
+    rules:
+      - alert: PaintingFails
+        expr: |
+          sum(rate(canvas_place_seconds_count{result="unavailable"}[30s]))
+            / sum(rate(canvas_place_seconds_count{result=~"placed|unavailable"}[30s])) > 0.05
+        annotations:
+          summary: "{{ $value | humanizePercentage }} số ô bị từ chối vì Redis hoặc Kafka có sự cố"
+
+      - alert: PaintingIsSlow
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(canvas_place_seconds_bucket{result="placed"}[1m]))) > 0.3
+        for: 30s
+        annotations:
+          summary: "1% số ô mất hơn {{ $value | humanizeDuration }} mới được ghi"
+
+      - alert: NodeMissing
+        expr: (count(up{job="app"} == 1) or vector(0)) < 2
+        for: 15s
+        annotations:
+          summary: "Chỉ còn {{ $value }} trong 2 node"
+
+      - alert: LogNotFullyReplicated
+        expr: |
+          min(canvas_log_replicas_in_sync) < max(canvas_log_replicas) or min(canvas_log_replicas_in_sync) == 0
+        for: 10s
+        annotations:
+          summary: "Log chỉ còn {{ $value }} bản đầy đủ"
+
+      - alert: RedisDown
+        expr: (redis_up or up{job="redis"}) == 0 # up: when the exporter does not answer either
+        for: 10s
+        annotations:
+          summary: "{{ $labels.instance }} không trả lời"
+
+      # None: nobody can paint. Two: they do not share the cooldowns. An old primary that comes back is one
+      # for about ten seconds, until Sentinel makes it a replica.
+      - alert: NotExactlyOneRedisPrimary
+        expr: (count(redis_instance_info{role="master"}) or vector(0)) != 1
+        for: 20s
+        annotations:
+          summary: "Có {{ $value }} Redis primary"

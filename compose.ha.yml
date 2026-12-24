@@ -178,6 +178,13 @@ services:
       sentinel-3:
         condition: service_healthy
 
+  redis-exporter:
+    extra_hosts: *hosts
+
+configs:
+  redis-targets:
+    content: '[{"targets": ["redis:6379", "redis-2:6379"]}]'
+
 networks:
   default:
     ipam:

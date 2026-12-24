@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 6 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 7 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -32,6 +32,15 @@ docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build 
 docker compose -f compose.yml -f compose.ha.yml --profile cluster down      # thêm -v để xóa cả bức tranh
 ```
 
+Theo dõi cụm: thêm `--profile monitoring` vào lệnh `up` của một trong hai cụm, rồi mở http://localhost:3001 (Grafana, không cần đăng nhập). Prometheus ở http://localhost:9091. Phần này cần thêm khoảng 400 MB RAM.
+
+```bash
+docker compose --profile cluster --profile monitoring up -d --build --wait
+docker compose --profile monitoring rm -sf prometheus grafana redis-exporter      # tắt phần theo dõi của cụm thường
+```
+
+Với cụm có dự phòng, thêm `--profile monitoring` vào cả lệnh `down`.
+
 ## Kiến trúc
 
 ```
@@ -60,10 +69,13 @@ Trình duyệt ──> nginx ────┤           ├
   - *Kafka* giữ bức tranh nên không được mất ô nào. Mỗi ô có 3 bản, và chỉ được tính là đã tô khi ít nhất 2 broker đã có nó.
   - *Redis* chỉ giữ cooldown và checkpoint nên chép sang bản dự phòng sau khi đã trả lời, nhanh hơn. Khi primary chết, vài ghi cuối có thể mất: cùng lắm là có người được tô sớm một lần.
   - Ba Sentinel theo dõi Redis. Phải có 2 Sentinel đồng ý thì mới thay primary, để một Sentinel bị mất mạng không tự ý thay.
+- **Theo dõi:** Prometheus hỏi từng node mỗi 5 giây, không qua nginx. App đo hai độ trễ dưới dạng histogram, vì không thể cộng hay lấy trung bình p99 của nhiều node:
+  - `canvas_place_seconds`: từ lúc node nhận lệnh tô đến lúc có kết quả, theo từng loại kết quả.
+  - `canvas_log_delay_seconds`: từ lúc tô, trên bất kỳ node nào, đến lúc node này đọc được ô đó.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
-Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`).
+Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`), cảnh báo ở `monitoring/alerts.yml`.
 
 ## Load test
 
@@ -306,8 +318,31 @@ Không mất ô nào đã báo là tô xong: trong loạt đo cuối (5 sự c�
 
 Với Redis, Sentinel chỉ mất khoảng 4 giây; phần còn lại là Lettuce dựng lại danh sách node.
 
+## Giai đoạn 7: theo dõi bằng Prometheus và Grafana (xong)
+
+Dashboard đi từ ngoài vào trong: người dùng thấy gì, rồi Kafka và Redis, rồi việc gửi frame, cuối cùng là máy ảo Java. Sáu cảnh báo cũng chia như vậy: hai cái về điều người dùng nhận ra, bốn cái về thứ sắp gây sự cố.
+
+Thử bằng `loadtest/failover.sh` trên cụm có dự phòng, với 100 người tô:
+
+| Sự cố | Cảnh báo đã bật |
+|:--|:--|
+| Giết Redis primary | `PaintingFails`, `RedisDown` |
+| Giết broker giữ log | `LogNotFullyReplicated`, `PaintingIsSlow` |
+| Giết một node | `NodeMissing` |
+
+**Phần theo dõi cũng phải được thử bằng sự cố thật.** Lần thử đầu, nó bị mù đúng lúc cần nhất:
+
+- **Redis chết nhưng không có cảnh báo.** `redis_exporter` chờ Redis lâu hơn thời gian Prometheus chờ exporter, nên thay vì "chết" thì chỉ có một khoảng trống. Giờ nó chỉ chờ 2 giây.
+- **`kafka-exporter` ngừng trả lời suốt 30 giây, từ lúc một broker chết đến khi broker đó sống lại.** Giờ app tự hỏi Kafka mỗi 5 giây. Nếu không hỏi được thì báo 0 bản, để cảnh báo bật thay vì im lặng.
+- **Node chết thì biến mất khỏi danh sách** chứ không báo "down", nên cảnh báo phải đếm số node còn lại.
+
+**Đo không làm app chậm đi.** Ở 1000 kết nối và 500 ô/giây trên cụm thường, p99 là 131 và 132 ms (đo hai lần), nằm trong khoảng trước đây (121-145 ms), và không cảnh báo nào bật nhầm. Trong đó phía server chỉ chiếm khoảng 30 ms (p99 từ lúc tô đến lúc các node đọc được ô); phần lớn còn lại là chờ gộp 100 ms.
+
+Chưa có Alertmanager, nên cảnh báo chỉ hiện trên dashboard chứ không gửi đi đâu.
+
 ## Có thể làm tiếp
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
+- Alertmanager, để gửi cảnh báo qua email hoặc chat.
 - CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
 - Dự phòng cho nginx, và chia cụm ra nhiều máy.

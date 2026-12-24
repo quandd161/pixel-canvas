@@ -85,6 +85,70 @@ services:
       timeout: 2s
       retries: 10
 
+  # Metrics of the cluster: add --profile monitoring. Dashboard on http://localhost:3001
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0
+    command: --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:9091:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    configs:
+      - source: redis-targets
+        target: /etc/prometheus/redis-targets.json
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:13.4.0
+    environment:
+      # No login: only this machine can reach it. Editor allows trying out queries.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pixel-canvas.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    mem_limit: 512m
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  redis-exporter:
+    profiles: [monitoring]
+    image: oliver006/redis_exporter:v1.100.0
+    environment:
+      REDIS_ADDR: "" # Prometheus says which Redis to ask
+      # Shorter than the scrape interval. With the default of 15 s Prometheus gives up first, and a dead
+      # Redis is a gap in the data instead of "down".
+      REDIS_EXPORTER_CONNECTION_TIMEOUT: 2s
+    mem_limit: 64m
+
+configs:
+  redis-targets:
+    content: '[{"targets": ["redis:6379"]}]'
+
 volumes:
   redis-data:
   kafka-data:
+  prometheus-data:
