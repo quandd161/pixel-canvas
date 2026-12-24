@@ -11,6 +11,14 @@ spring:
       timeout: 2s
   kafka:
     bootstrap-servers: localhost:29092 # see compose.yml
+    properties:
+      # Give up on a dead broker quickly; the defaults are 10 and 30 seconds. While a connection is being
+      # opened, a client waits for that one to ask who the new leader is. The pause between two attempts
+      # lets it ask another broker.
+      socket.connection.setup.timeout.ms: 500
+      socket.connection.setup.timeout.max.ms: 1000
+      reconnect.backoff.ms: 500
+      reconnect.backoff.max.ms: 500
     producer:
       key-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
       value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
@@ -26,6 +34,8 @@ spring:
       key-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
       value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
       enable-auto-commit: false
+      properties:
+        request.timeout.ms: 3000 # a broker that hangs keeps the connection open; the default is 30 seconds
 
 server:
   port: 8080
@@ -34,6 +44,7 @@ server:
 
 canvas:
   key-prefix: canvas
+  log-replicas: 1 # copies of the log in Kafka, set when the topic is created; see compose.ha.yml
   width: 1000
   height: 1000
   cooldown: 5s

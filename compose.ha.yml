@@ -1,0 +1,194 @@
+# The cluster without a single point of failure in Kafka or Redis. It is a project of its own, with its
+# own volumes, but uses the same port 8090 as the simple cluster:
+#   docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
+# To stop it and delete its canvas: the same with "down -v" instead of "up ...".
+# Everything runs on this one machine, so it survives a dead process, not a dead machine.
+name: pixel-canvas-ha
+
+# Docker forgets the name of a container that dies, and looking up an unknown name can block for ten
+# seconds. That stopped Sentinel from replacing a dead primary. DNS for real machines does not behave like
+# that, so here the names are fixed.
+x-hosts: &hosts
+  - redis:172.30.77.11
+  - redis-2:172.30.77.12
+  - kafka:172.30.77.21
+  - kafka-2:172.30.77.22
+  - kafka-3:172.30.77.23
+
+x-kafka: &kafka-environment
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  # A broker that is silent for this long is replaced. Until then nobody can paint, and the default is 9 s.
+  KAFKA_BROKER_SESSION_TIMEOUT_MS: 3000
+  KAFKA_BROKER_HEARTBEAT_INTERVAL_MS: 500
+  # Nothing outside the containers connects, so there is no HOST listener.
+  KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
+
+x-redis: &redis
+  # Sentinel changes the role of a Redis and has it write that to its configuration. So the file has to
+  # survive a restart: otherwise an old primary would come back as a second one.
+  command:
+    - sh
+    - -c
+    - |
+      if [ ! -f /data/redis.conf ]; then
+        printf 'appendonly yes\nreplica-announce-ip %s\n' "$$NAME" > /data/redis.conf
+        [ -z "$$PRIMARY" ] || echo "replicaof $$PRIMARY 6379" >> /data/redis.conf
+      fi
+      # Redis writes its modules there too, but the image adds them on every start, and twice is an error.
+      sed -i '/^loadmodule/d' /data/redis.conf
+      exec docker-entrypoint.sh redis-server /data/redis.conf
+
+x-sentinel: &sentinel
+  image: redis:8-alpine
+  extra_hosts: *hosts
+  command:
+    - sh
+    - -c
+    - |
+      if [ ! -f /data/sentinel.conf ]; then
+        cat > /data/sentinel.conf <<EOF
+      sentinel resolve-hostnames yes
+      sentinel announce-hostnames yes
+      sentinel monitor canvas redis 6379 2
+      sentinel down-after-milliseconds canvas 3000
+      sentinel failover-timeout canvas 10000
+      EOF
+      fi
+      exec docker-entrypoint.sh redis-server /data/sentinel.conf --sentinel
+  depends_on:
+    redis:
+      condition: service_healthy
+    redis-2:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "redis-cli -p 26379 sentinel ckquorum canvas | grep -q ^OK"]
+    interval: 2s
+    timeout: 3s
+    retries: 15
+
+services:
+  redis:
+    <<: *redis
+    extra_hosts: *hosts
+    networks:
+      default:
+        ipv4_address: 172.30.77.11
+    ports: !reset []
+    environment:
+      NAME: redis
+
+  redis-2:
+    <<: *redis
+    extends:
+      file: compose.yml
+      service: redis
+    extra_hosts: *hosts
+    networks:
+      default:
+        ipv4_address: 172.30.77.12
+    ports: !reset []
+    environment:
+      NAME: redis-2
+      PRIMARY: redis
+    volumes: !override
+      - redis-2-data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Three, because two of them have to agree before they replace the primary.
+  sentinel-1:
+    <<: *sentinel
+    volumes:
+      - sentinel-1-data:/data
+  sentinel-2:
+    <<: *sentinel
+    volumes:
+      - sentinel-2-data:/data
+  sentinel-3:
+    <<: *sentinel
+    volumes:
+      - sentinel-3-data:/data
+
+  kafka:
+    extra_hosts: *hosts
+    networks:
+      default:
+        ipv4_address: 172.30.77.21
+    ports: !reset []
+    environment:
+      <<: *kafka-environment
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+
+  kafka-2:
+    extends:
+      file: compose.yml
+      service: kafka
+    extra_hosts: *hosts
+    networks:
+      default:
+        ipv4_address: 172.30.77.22
+    ports: !reset []
+    environment:
+      <<: *kafka-environment
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092
+    volumes: !override
+      - kafka-2-data:/var/lib/kafka/data
+
+  kafka-3:
+    extends:
+      file: compose.yml
+      service: kafka
+    extra_hosts: *hosts
+    networks:
+      default:
+        ipv4_address: 172.30.77.23
+    ports: !reset []
+    environment:
+      <<: *kafka-environment
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092
+    volumes: !override
+      - kafka-3-data:/var/lib/kafka/data
+
+  app:
+    extra_hosts: *hosts
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092,kafka-2:9092,kafka-3:9092
+      CANVAS_LOGREPLICAS: 3
+      # Longer than Kafka needs to replace a broker, so that most pixels are only late instead of refused.
+      SPRING_KAFKA_PRODUCER_PROPERTIES_DELIVERY_TIMEOUT_MS: 8000
+      # The address of the primary comes from Sentinel, not from SPRING_DATA_REDIS_HOST.
+      SPRING_DATA_REDIS_SENTINEL_MASTER: canvas
+      SPRING_DATA_REDIS_SENTINEL_NODES: sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
+      # Makes Lettuce listen to Sentinel for a new primary. Without it, it asks only after its connection
+      # broke, which never happens when the old primary hangs.
+      SPRING_DATA_REDIS_LETTUCE_READFROM: upstream
+    depends_on:
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+      sentinel-1:
+        condition: service_healthy
+      sentinel-2:
+        condition: service_healthy
+      sentinel-3:
+        condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
+          ip_range: 172.30.77.128/25 # for the containers without a fixed address
+
+volumes:
+  redis-2-data:
+  sentinel-1-data:
+  sentinel-2-data:
+  sentinel-3-data:
+  kafka-2-data:
+  kafka-3-data:

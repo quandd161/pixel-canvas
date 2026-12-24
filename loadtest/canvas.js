@@ -24,6 +24,8 @@ const observed = new Counter('pixels_observed');
 const lost = new Counter('pixels_lost');
 const painted = new Counter('pixels_sent');
 const rejected = new Counter('pixels_rejected');
+// Time between two frames with pixels. When something fails, the maximum is how long nobody could paint.
+const silence = new Trend('silence_ms');
 const reconnectTime = new Trend('reconnect_ms');
 const unexpectedCloses = new Counter('unexpected_closes');
 
@@ -50,10 +52,13 @@ export const options = {
 const startedAt = Date.now();
 const measureFrom = startedAt + RAMP_SEC * 1000;
 const endAt = measureFrom + DURATION_SEC * 1000;
+// With failures, answers can take seconds. Leave time for them, so that every pixel is accounted for.
+const paintUntil = endAt - (RECONNECT ? 5000 : 0);
 const paintEveryMs = (CONNECTIONS / PIXELS_PER_SEC) * 1000;
 
 // Pixels painted by this VU that its measuring connection has not seen yet: packed pixel -> time.
 const inFlight = new Map();
+let lastFrameAt = 0;
 
 export default function () {
   const mine = Math.floor(CONNECTIONS / VUS) + (__VU <= CONNECTIONS % VUS ? 1 : 0);
@@ -72,6 +77,7 @@ export default function () {
     let missing = 0;
     inFlight.forEach((paintedAt) => { if (paintedAt < endAt - 2000) missing++; });
     lost.add(missing);
+    if (lastFrameAt) silence.add(Math.max(0, paintUntil - lastFrameAt)); // it may never have recovered
   }, endAt + 1000 - Date.now());
 }
 
@@ -88,6 +94,8 @@ function nextPosition() {
 function measure(frame) {
   const now = Date.now();
   observed.add(frame.length / 3);
+  if (lastFrameAt > measureFrom) silence.add(now - lastFrameAt);
+  lastFrameAt = now;
   for (let at = 0; at < frame.length; at += 3) {
     const packed = frame[at] << 16 | frame[at + 1] << 8 | frame[at + 2];
     const paintedAt = inFlight.get(packed);
@@ -114,7 +122,7 @@ function open(i, countFrame) {
   let lastPainted = 0;
 
   const paint = () => {
-    if (ws.readyState !== 1) return; // reconnecting
+    if (ws.readyState !== 1 || Date.now() > paintUntil) return; // reconnecting, or done
     painted.add(1);
     const index = nextPosition();
     const color = Math.floor(Math.random() * COLORS);

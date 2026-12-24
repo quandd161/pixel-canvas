@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 5 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 6 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -22,6 +22,14 @@ Chạy cụm hai node sau load balancer, ở http://localhost:8090:
 ./mvnw package
 docker compose --profile cluster up -d --build --wait
 docker compose --profile cluster rm -sf app nginx       # tắt cụm, giữ Redis và Kafka
+```
+
+Chạy cụm có dự phòng: 3 Kafka, 2 Redis, 3 Sentinel, 2 node, cũng ở http://localhost:8090. Cụm này có bức tranh riêng và cần khoảng 2 GB RAM:
+
+```bash
+./mvnw package
+docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
+docker compose -f compose.yml -f compose.ha.yml --profile cluster down      # thêm -v để xóa cả bức tranh
 ```
 
 ## Kiến trúc
@@ -48,6 +56,10 @@ Trình duyệt ──> nginx ────┤           ├
   1. Mỗi kết nối: gửi quá 20 message liền một lúc, hoặc quá 5 message/giây kéo dài, thì bị ngắt. Tính trong RAM, không gọi Redis.
   2. Mỗi địa chỉ IP: tối đa 50 kết nối tới một node.
   3. Mỗi địa chỉ IP trên toàn cụm: 20 ô liền một lúc, rồi 2 ô/giây. Thuật toán GCRA chạy trong Redis, cùng một bước atomic với cooldown. IPv6 tính theo khối /64.
+- **Dự phòng** (`compose.ha.yml`), mỗi loại dữ liệu một mức an toàn:
+  - *Kafka* giữ bức tranh nên không được mất ô nào. Mỗi ô có 3 bản, và chỉ được tính là đã tô khi ít nhất 2 broker đã có nó.
+  - *Redis* chỉ giữ cooldown và checkpoint nên chép sang bản dự phòng sau khi đã trả lời, nhanh hơn. Khi primary chết, vài ghi cuối có thể mất: cùng lắm là có người được tô sớm một lần.
+  - Ba Sentinel theo dõi Redis. Phải có 2 Sentinel đồng ý thì mới thay primary, để một Sentinel bị mất mạng không tự ý thay.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
@@ -83,16 +95,28 @@ App, Redis và k6 chung một máy 8 luồng CPU. Latency tính từ lúc một 
 
 CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp số ô yêu cầu, nên chưa kết luận được app hay k6 là điểm nghẽn. Muốn biết chắc cần chạy k6 trên máy khác.
 
+### Tự gây sự cố
+
+```bash
+CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false \
+  docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
+loadtest/failover.sh kafka-2 kill       # hoặc pause: treo thay vì chết
+```
+
+Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log.
+
 ## Giới hạn đã biết
 
 - Chưa đo mức 10.000 kết nối.
 - Tô ô là at-most-once: ô đang trên đường tới một node vừa chết sẽ mất, và người tô không được báo.
-- Hiếm khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất.
+- Có khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất hoặc đến quá muộn. Dễ gặp nhất khi một broker vừa chết.
 - Log chỉ có thêm chứ không bớt. Đo được khoảng 12 byte mỗi ô khi ghi theo lô lớn; ghi lẻ thì tốn hơn.
 - Xóa topic Kafka thì phải khởi động lại mọi node.
 - Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
 - Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
-- Redis, Kafka và nginx đều chỉ có một bản, nên vẫn là điểm chết duy nhất. Thiếu Redis hoặc Kafka thì vẫn xem được canvas nhưng không tô được.
+- nginx vẫn chỉ có một bản. Cụm có dự phòng chạy hết trên một máy, nên chịu được một tiến trình chết chứ không chịu được cả máy chết. Muốn vậy phải chia ra ít nhất 3 máy.
+- `compose.yml` thường chỉ có một Redis và một Kafka. Thiếu một trong hai thì vẫn xem được canvas nhưng không tô được.
+- Số bản sao của log được đặt lúc tạo topic. Đổi `canvas.log-replicas` sau đó không thêm bản sao cho topic đã có.
 - `uid` vẫn do trình duyệt tự sinh. Để server cấp cũng không giúp gì, vì bot có thể xin thêm; giới hạn thật nằm ở địa chỉ IP. Bot có nhiều IP thì vẫn qua được, muốn chặn phải thêm CAPTCHA hoặc đăng nhập.
 - Người dùng chung một IP (trường học, mạng di động) dùng chung giới hạn 2 ô/giây.
 - Cụm tin header `X-Forwarded-For` từ nginx, nên không được mở cổng của node ra ngoài. Nếu đặt thêm CDN trước nginx thì phải cấu hình để nginx lấy đúng IP của client.
@@ -254,8 +278,36 @@ Nút "Heatmap" thay bức tranh bằng bản đồ số lần tô: càng đậm 
 - p99 không chậm đi so với trước khi có heatmap (121-145 ms).
 - **Đếm đúng một lần:** sau hai lần load test, tổng số đếm trên mỗi node là 1.029.980, bằng đúng số ô đã ghi. Khởi động lại cả hai node từ checkpoint, số đếm của từng khối vẫn y nguyên.
 
+## Giai đoạn 6: dự phòng cho Kafka và Redis (xong)
+
+100 người tô, tổng cộng 50 ô/giây, mỗi tình huống chạy khoảng 40 giây, đo 1-2 lần. "Gián đoạn" là khoảng thời gian dài nhất mà có người xem không thấy ô mới nào.
+
+| Sự cố | Gián đoạn, cấu hình ban đầu | Gián đoạn, sau khi chỉnh |
+|:--|---:|---:|
+| Kafka: giết broker đang là leader | 11 giây | 4 giây |
+| Kafka: giết broker vừa là leader vừa là controller | | 7-8 giây |
+| Kafka: leader bị treo | 28 giây * | 3 giây |
+| Kafka: giết một broker khác | 3 giây * | 3 giây |
+| Redis: giết primary | không tự hồi phục | 8 giây |
+| Redis: primary bị treo | không tự hồi phục | 9 giây |
+| Giết 2 trong 3 broker | | tới khi có lại broker thứ hai |
+
+\* Đã cho Kafka phát hiện broker chết sau 3 giây, nhưng client chưa chỉnh. Ba dòng "giết một broker khác" và Redis được đo trước lần chỉnh client Kafka cuối cùng.
+
+Không mất ô nào đã báo là tô xong: trong loạt đo cuối (5 sự cố Kafka), app báo 5700 ô thành công và log có đúng 5700. Khi chỉ còn một broker, hệ thống từ chối ô mới thay vì ghi vào một bản duy nhất.
+
+**Có bản dự phòng chưa đủ: phần lớn thời gian gián đoạn nằm ở client.** Những lỗi chỉ lộ ra khi thử thật:
+
+- **Sentinel không bầu được primary mới.** Docker xóa tên của container đã chết khỏi DNS, và Sentinel bị treo mỗi lần tra tên đó. Giờ các tên có địa chỉ cố định.
+- **Redis bị treo nguy hiểm hơn Redis chết.** Kết nối không đứt, nên app cứ bám vào primary cũ dù Sentinel đã thay nó. Giờ Lettuce nghe thông báo từ Sentinel (`read-from: upstream`).
+- **Redis cũ không khởi động lại được,** vì nó tự ghi danh sách module vào file cấu hình rồi image lại nạp thêm lần nữa.
+- **Client Kafka chờ broker đã chết** tới 30 giây (`request.timeout.ms`), hoặc mải thử kết nối lại mà không hỏi broker khác xem ai là leader mới.
+- **Bỏ cuộc sớm hơn thời gian Kafka chuyển leader** thì người tô nhận báo lỗi cho những ô thật ra vẫn được ghi. Cụm này chờ 8 giây thay vì 4.
+
+Với Redis, Sentinel chỉ mất khoảng 4 giây; phần còn lại là Lettuce dựng lại danh sách node.
+
 ## Có thể làm tiếp
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
 - CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
-- Dự phòng cho Redis, Kafka và nginx.
+- Dự phòng cho nginx, và chia cụm ra nhiều máy.
