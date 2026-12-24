@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: **giai đoạn 2** (tối ưu một node), đã xong bước 3. Kết quả từng bước nằm ở cuối file.
+Hiện tại: **giai đoạn 2** (tối ưu một node), đã xong bước 4. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -43,7 +43,7 @@ CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 
 (`./mvnw package` để tạo file jar.) `key-prefix` giúp load test không vẽ lên bức tranh thật.
 
-Load test tốn nhiều RAM. `run.sh` từ chối chạy khi máy còn dưới 5 GB trống và giới hạn k6 ở 3 GB. Đừng chạy 10.000 kết nối trên cùng máy với IDE.
+Load test tốn nhiều RAM. JVM vừa khởi động tốn thêm nhiều CPU cho JIT, nên hãy chạy một lần cho nóng máy rồi mới lấy số. `run.sh` từ chối chạy khi máy còn dưới 5 GB trống và giới hạn k6 ở 3 GB. Đừng chạy 10.000 kết nối trên cùng máy với IDE.
 
 ### Baseline, 2026-12-24
 
@@ -89,7 +89,7 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 Đo lại: chạy app và load test như trên, rồi khi tải đã ổn định:
 
 ```bash
-jcmd <pid> JFR.start settings=profile duration=12s filename=/tmp/p.jfr jdk.CPUTimeSample#enabled=true
+jcmd <pid> JFR.start settings=profile duration=12s filename=/tmp/p.jfr jdk.CPUTimeSample#enabled=true jdk.InitialEnvironmentVariable#enabled=false
 jfr view cpu-time-hot-methods /tmp/p.jfr
 ```
 
@@ -120,7 +120,31 @@ jfr view cpu-time-hot-methods /tmp/p.jfr
 - p99 thấp hơn một chút, nhưng cách đo cũng đã đổi: frame không còn mang giờ gửi, nên k6 tự nhớ giờ tô và chỉ đo các ô do cùng VU tô. Đừng coi đó là cải thiện chắc chắn.
 - "Dữ liệu" là tổng k6 nhận trong cả lần chạy. Mỗi mức đo một lần.
 
-### Các bước tiếp theo
+### Bước 4: profile lại (xong)
 
-4. Profile lại để xem chi phí đã chuyển đi đâu.
-5. Đo 10.000 kết nối, với k6 trên một máy khác.
+CPU phần Java của app, JFR 12 giây:
+
+| | 1000 kết nối, 500 ô/giây | 5000 kết nối, 50 ô/giây |
+|:--|---:|---:|
+| Ghi socket trong kernel | 37,8% | 60,1% |
+| WebSocket: đóng frame, khóa, buffer | 8,6% | 14,1% |
+| Virtual thread và hàng đợi của client | 13,7% | 13,3% |
+| Redis client | 25,9% | 5,5% |
+| Gom ô và tạo frame | 2,0% | 5,4% |
+| Khác | 12,0% | 1,6% |
+
+- App chỉ dùng 63% và 92% của **một** luồng CPU, trong khi ở bước 1 là 312% và 297%.
+- JFR không thấy JIT compiler. Tính theo luồng của hệ điều hành, JIT chiếm 29% và 11% CPU của app trong các lần đo này.
+- **Tìm được một lỗi:** script Lua nạp từ file khiến Spring kiểm tra file trên đĩa ở mỗi lần tô ô. Sau khi đọc script một lần lúc khởi động, lượng cấp phát ở mức 500 ô/giây giảm từ 1026 xuống 275 MB trong 12 giây.
+- Sau khi sửa, trên JVM đã nóng, app dùng 41-43% một luồng (đo hai lần). Một phần mức giảm từ 63% là nhờ JIT đã xong việc, không phải nhờ sửa lỗi.
+- p99 của ba lần đo sau khi sửa là 148, 266 và 118 ms. Dao động lớn vì máy chạy chung với k6 và các chương trình khác.
+
+Chi phí còn lại chủ yếu là gửi một frame cho mỗi client, tức là việc bắt buộc phải làm. Tối ưu thêm trên một node không còn đáng.
+
+### Còn lại
+
+- Đo 10.000 kết nối, với k6 trên một máy khác.
+
+## Giai đoạn 3
+
+Chạy nhiều node: đưa ô qua Kafka để mọi gateway đều broadcast, và phục vụ snapshot từ CDN.

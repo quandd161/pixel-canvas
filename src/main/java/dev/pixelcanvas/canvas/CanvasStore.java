@@ -1,5 +1,6 @@
 package dev.pixelcanvas.canvas;
 
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 
@@ -15,11 +16,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @Component
 public class CanvasStore {
 
-	@SuppressWarnings("rawtypes")
-	private static final RedisScript<List> PLACE = RedisScript.of(new ClassPathResource("redis/place-pixel.lua"),
-			List.class);
-
 	private final StringRedisTemplate redis;
+
+	@SuppressWarnings("rawtypes")
+	private final RedisScript<List> placeScript;
 
 	private final CanvasProperties properties;
 
@@ -29,8 +29,12 @@ public class CanvasStore {
 
 	private final String cooldownKeyPrefix;
 
-	CanvasStore(StringRedisTemplate redis, CanvasProperties properties) {
+	CanvasStore(StringRedisTemplate redis, CanvasProperties properties) throws IOException {
 		this.redis = redis;
+		// Pass the text, not the resource: for a resource, Spring checks the file on disk for changes
+		// on every single call.
+		this.placeScript = RedisScript.of(new ClassPathResource("redis/place-pixel.lua").getContentAsString(UTF_8),
+				List.class);
 		this.properties = properties;
 		this.canvasKey = properties.keyPrefix() + ":pixels";
 		this.seqKey = properties.keyPrefix() + ":seq";
@@ -39,7 +43,7 @@ public class CanvasStore {
 
 	/** The caller has already checked that the position and colour are in range. */
 	public PlaceResult place(String userId, int index, int color) {
-		List<?> reply = redis.execute(PLACE, List.of(canvasKey, seqKey, cooldownKeyPrefix + userId),
+		List<?> reply = redis.execute(placeScript, List.of(canvasKey, seqKey, cooldownKeyPrefix + userId),
 				Integer.toString(index), Integer.toString(color), Long.toString(properties.cooldown().toMillis()));
 		long value = ((Number) reply.get(1)).longValue();
 		return ((Number) reply.get(0)).intValue() == 1 ? new PlaceResult.Placed(value)
