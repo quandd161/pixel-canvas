@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
+import dev.pixelcanvas.events.PixelEvent;
+import dev.pixelcanvas.events.PixelListener;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -20,7 +22,8 @@ import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 /**
- * Collects pixels and sends them to every client as one frame per flush interval. The number of
+ * Collects the pixels painted on all nodes and sends them to every client of this node as one frame
+ * per flush interval. The number of
  * socket writes depends on the number of clients only, not on how fast people paint.
  * <p>
  * A frame is binary, 3 bytes per pixel in big-endian order: 20 bits position, 4 bits colour. It
@@ -28,19 +31,15 @@ import org.springframework.web.socket.WebSocketSession;
  * position is left out here, so a client only has to apply the frames in the order they arrive.
  */
 @Component
-class PixelBroadcaster {
+class PixelBroadcaster implements PixelListener {
 
 	static final int BYTES_PER_PIXEL = 3;
-
-	/** @param seq position in the global order of writes, assigned by Redis */
-	private record Pixel(int index, int color, long seq) {
-	}
 
 	private final Map<String, CanvasClient> clients = new ConcurrentHashMap<>();
 
 	private final Object lock = new Object();
 
-	private List<Pixel> waiting = new ArrayList<>();
+	private List<PixelEvent> waiting = new ArrayList<>();
 
 	/** Per position the seq of the newest write that went into a frame. Used by flush() only. */
 	private final long[] sentSeq;
@@ -88,15 +87,16 @@ class PixelBroadcaster {
 	}
 
 	/** Adds a pixel, already stored in Redis, to the next frame. */
-	void submit(int index, int color, long seq) {
+	@Override
+	public void onPixel(PixelEvent pixel) {
 		synchronized (lock) {
-			waiting.add(new Pixel(index, color, seq));
+			waiting.add(pixel);
 		}
 	}
 
 	@Scheduled(fixedDelayString = "${canvas.flush-interval}")
 	void flush() {
-		List<Pixel> batch;
+		List<PixelEvent> batch;
 		synchronized (lock) {
 			if (waiting.isEmpty()) {
 				return;
@@ -115,13 +115,13 @@ class PixelBroadcaster {
 	}
 
 	/** Keeps the newest write per position, and only if it is newer than what earlier frames had. */
-	private byte[] encodeNewest(List<Pixel> batch) {
-		for (Pixel pixel : batch) {
+	private byte[] encodeNewest(List<PixelEvent> batch) {
+		for (PixelEvent pixel : batch) {
 			sentSeq[pixel.index()] = Math.max(sentSeq[pixel.index()], pixel.seq());
 		}
 		byte[] frame = new byte[batch.size() * BYTES_PER_PIXEL];
 		int length = 0;
-		for (Pixel pixel : batch) {
+		for (PixelEvent pixel : batch) {
 			if (pixel.seq() == sentSeq[pixel.index()]) {
 				int packed = pixel.index() << 4 | pixel.color();
 				frame[length++] = (byte) (packed >> 16);

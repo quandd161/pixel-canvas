@@ -6,6 +6,8 @@ import java.util.regex.Pattern;
 import dev.pixelcanvas.canvas.CanvasProperties;
 import dev.pixelcanvas.canvas.CanvasStore;
 import dev.pixelcanvas.canvas.PlaceResult;
+import dev.pixelcanvas.events.PixelEvent;
+import dev.pixelcanvas.events.PixelPublisher;
 import dev.pixelcanvas.ws.Messages.Hello;
 import dev.pixelcanvas.ws.Messages.Place;
 import dev.pixelcanvas.ws.Messages.Rejected;
@@ -40,16 +42,19 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final CanvasStore store;
 
+	private final PixelPublisher publisher;
+
 	private final PixelBroadcaster broadcaster;
 
 	private final JsonMapper json;
 
 	private final MeterRegistry meters;
 
-	CanvasWebSocketHandler(CanvasProperties properties, CanvasStore store, PixelBroadcaster broadcaster,
-			JsonMapper json, MeterRegistry meters) {
+	CanvasWebSocketHandler(CanvasProperties properties, CanvasStore store, PixelPublisher publisher,
+			PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
 		this.properties = properties;
 		this.store = store;
+		this.publisher = publisher;
 		this.broadcaster = broadcaster;
 		this.json = json;
 		this.meters = meters;
@@ -101,7 +106,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 			case PlaceResult.CoolingDown(long retryMs) -> reject(client, "cooldown", retryMs);
 			case PlaceResult.Placed(long seq) -> {
 				count("placed");
-				broadcaster.submit(index, place.color(), seq);
+				publisher.publish(new PixelEvent(index, place.color(), seq));
 			}
 		}
 	}

@@ -4,26 +4,17 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
-import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
-import org.springframework.web.socket.TextMessage;
-import org.springframework.web.socket.WebSocketSession;
-import org.springframework.web.socket.client.standard.StandardWebSocketClient;
-import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -32,24 +23,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 class PixelCanvasTests {
 
-	private static final int WIDTH = 1000;
+	private static final int WIDTH = TestClient.WIDTH;
 
 	@LocalServerPort
 	int port;
 
-	@Autowired
-	JsonMapper json;
-
 	@Test
 	void everyClientSeesAPlacedPixelAndTheSnapshotContainsIt() throws Exception {
-		try (Client painter = new Client(); Client viewer = new Client()) {
+		try (TestClient painter = connect(); TestClient viewer = connect()) {
 			assertThat(painter.next().path("type").asString()).isEqualTo("hello");
 			assertThat(viewer.next().path("width").asInt()).isEqualTo(WIDTH);
 
 			painter.place(7, 3, 11);
 
-			for (Client client : new Client[] { painter, viewer }) {
-				assertThat(client.nextPixel()).isEqualTo(new Pixel(7, 3, 11));
+			for (TestClient client : List.of(painter, viewer)) {
+				client.awaitPixel(7, 3, 11);
 			}
 			assertThat(colorAt(7, 3)).isEqualTo(11);
 			assertThat(colorAt(6, 3)).as("the pixel sharing its byte").isZero();
@@ -58,10 +46,10 @@ class PixelCanvasTests {
 
 	@Test
 	void snapshotCoversTheWholeCanvasUpToTheLastPixel() throws Exception {
-		try (Client client = new Client()) {
+		try (TestClient client = connect()) {
 			client.next();
 			client.place(999, 999, 15);
-			client.nextPixel();
+			client.awaitPixel(999, 999, 15);
 			assertThat(snapshot().body()).hasSize(500_000);
 			assertThat(colorAt(999, 999)).isEqualTo(15);
 		}
@@ -69,10 +57,10 @@ class PixelCanvasTests {
 
 	@Test
 	void secondPixelWithinTheCooldownIsRejectedAndNotWritten() throws Exception {
-		try (Client client = new Client()) {
+		try (TestClient client = connect()) {
 			client.next();
 			client.place(20, 20, 4);
-			client.nextPixel();
+			client.awaitPixel(20, 20, 4);
 
 			client.place(21, 20, 4);
 
@@ -85,7 +73,7 @@ class PixelCanvasTests {
 
 	@Test
 	void invalidMessagesAreRejectedAndDoNotStartTheCooldown() throws Exception {
-		try (Client client = new Client()) {
+		try (TestClient client = connect()) {
 			client.next();
 			for (String bad : new String[] { "not json", "null", "[]" }) {
 				client.send(bad);
@@ -96,13 +84,13 @@ class PixelCanvasTests {
 				assertThat(client.next().path("reason").asString()).isEqualTo("invalid");
 			}
 			client.place(30, 30, 1);
-			client.nextPixel();
+			client.awaitPixel(30, 30, 1);
 		}
 	}
 
 	@Test
 	void connectionWithoutAValidUserIdIsClosed() throws Exception {
-		try (Client client = new Client("bad")) {
+		try (TestClient client = new TestClient(port, "bad")) {
 			assertThat(client.closed.poll(5, TimeUnit.SECONDS)).isNotNull()
 				.extracting(CloseStatus::getCode)
 				.isEqualTo(CloseStatus.POLICY_VIOLATION.getCode());
@@ -122,72 +110,8 @@ class PixelCanvasTests {
 		return index % 2 == 0 ? (pair >> 4) & 0xF : pair & 0xF;
 	}
 
-	private record Pixel(int x, int y, int color) {
-	}
-
-	private class Client extends AbstractWebSocketHandler implements AutoCloseable {
-
-		final BlockingQueue<String> received = new LinkedBlockingQueue<>();
-
-		final BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
-
-		final BlockingQueue<CloseStatus> closed = new LinkedBlockingQueue<>();
-
-		final WebSocketSession session;
-
-		Client() throws Exception {
-			this(UUID.randomUUID().toString());
-		}
-
-		Client(String uid) throws Exception {
-			this.session = new StandardWebSocketClient().execute(this, "ws://localhost:" + port + "/ws?uid=" + uid)
-				.get(5, TimeUnit.SECONDS);
-		}
-
-		void send(String text) throws Exception {
-			session.sendMessage(new TextMessage(text));
-		}
-
-		void place(int x, int y, int color) throws Exception {
-			send("{\"x\":%d,\"y\":%d,\"color\":%d}".formatted(x, y, color));
-		}
-
-		JsonNode next() throws Exception {
-			String text = received.poll(5, TimeUnit.SECONDS);
-			assertThat(text).as("a message within 5s").isNotNull();
-			return json.readTree(text);
-		}
-
-		Pixel nextPixel() throws Exception {
-			byte[] frame = frames.poll(5, TimeUnit.SECONDS);
-			assertThat(frame).as("a frame with one pixel within 5s").hasSize(3);
-			int packed = (frame[0] & 0xFF) << 16 | (frame[1] & 0xFF) << 8 | frame[2] & 0xFF;
-			int index = packed >> 4;
-			return new Pixel(index % WIDTH, index / WIDTH, packed & 0xF);
-		}
-
-		@Override
-		protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
-			byte[] frame = new byte[message.getPayloadLength()];
-			message.getPayload().get(frame);
-			frames.add(frame);
-		}
-
-		@Override
-		protected void handleTextMessage(WebSocketSession session, TextMessage message) {
-			received.add(message.getPayload());
-		}
-
-		@Override
-		public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-			closed.add(status);
-		}
-
-		@Override
-		public void close() throws Exception {
-			session.close();
-		}
-
+	private TestClient connect() throws Exception {
+		return new TestClient(port);
 	}
 
 }

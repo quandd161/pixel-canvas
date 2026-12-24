@@ -9,6 +9,17 @@ spring:
       host: localhost
       port: 6380 # see compose.yml
       timeout: 2s
+  kafka:
+    bootstrap-servers: localhost:29092 # see compose.yml
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        max.block.ms: 2000 # how long painting may wait when Kafka is unreachable
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      enable-auto-commit: false
 
 server:
   port: 8080
