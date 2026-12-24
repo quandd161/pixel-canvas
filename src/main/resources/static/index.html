@@ -14,6 +14,7 @@
   <span id="status" role="status">Đang kết nối…</span>
   <span id="position"></span>
   <button id="history-open" type="button">Xem lại</button>
+  <button id="heat-open" type="button">Heatmap</button>
 </header>
 <footer id="painting">
   <div id="palette" role="radiogroup" aria-label="Màu"></div>
@@ -25,7 +26,21 @@
   <span id="history-time"></span>
   <button id="history-close" type="button">Về hiện tại</button>
 </footer>
+<footer id="heat">
+  <div id="heat-legend">
+    <span>Số lần tô mỗi khối 10 x 10 ô</span>
+    <div id="heat-keys">
+      <span id="heat-never"></span>
+      <span id="heat-scale"></span>
+      <span>0</span>
+      <span id="heat-ticks"><span id="heat-min"></span><span id="heat-middle"></span><span id="heat-max"></span></span>
+    </div>
+  </div>
+  <span id="heat-hottest"></span>
+  <button id="heat-close" type="button">Về bức tranh</button>
+</footer>
 <script src="app.js"></script>
 <script src="history.js"></script>
+<script src="heatmap.js"></script>
 </body>
 </html>

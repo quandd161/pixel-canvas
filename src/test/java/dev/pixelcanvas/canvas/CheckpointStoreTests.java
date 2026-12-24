@@ -28,11 +28,12 @@ class CheckpointStoreTests {
 		assertThat(store.load().nextOffset()).isZero();
 		byte[] newer = { (byte) 0xF0, 0x0F };
 
-		assertThat(store.save(new Checkpoint(newer, 100))).isTrue();
-		assertThat(store.save(new Checkpoint(new byte[2], 99))).isFalse();
+		assertThat(store.save(new Checkpoint(newer, new int[] { 7 }, 100))).isTrue();
+		assertThat(store.save(new Checkpoint(new byte[2], new int[1], 99))).isFalse();
 
 		assertThat(store.load().nextOffset()).isEqualTo(100);
 		assertThat(store.load().pixels()).isEqualTo(newer);
+		assertThat(store.load().heat()).containsExactly(7);
 	}
 
 }

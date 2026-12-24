@@ -54,7 +54,9 @@ class FailureTests {
 
 	@Test
 	void aNewNodeKeepsTheCheckpointWhenTheLogWasReplacedByAnEmptyOne() throws Exception {
-		redisTemplate.opsForValue().multiSet(Map.of("replaced:pixels", "\u0012", "replaced:offset", "1000"));
+		redisTemplate.opsForHash()
+			.putAll("replaced:checkpoint:2", Map.of("pixels", "\u0012" + "\0".repeat(499_999), "heat",
+					"\0".repeat(40_000), "offset", "1000"));
 
 		try (ExtraNode node = new ExtraNode(redis, kafka, "--canvas.key-prefix=replaced");
 				TestClient client = new TestClient(node.port())) {
@@ -66,7 +68,7 @@ class FailureTests {
 			assertThat(ExtraNode.colorAt(node.port(), 1, 0)).isEqualTo(2);
 			assertThat(ExtraNode.colorAt(node.port(), 2, 0)).isEqualTo(3);
 		}
-		assertThat(redisTemplate.opsForValue().get("replaced:offset")).as("saved on shutdown").isEqualTo("1");
+		assertThat(redisTemplate.opsForHash().get("replaced:checkpoint:2", "offset")).as("saved on shutdown").isEqualTo("1");
 	}
 
 	@Test

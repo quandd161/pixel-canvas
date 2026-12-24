@@ -20,6 +20,9 @@ public record CanvasProperties(String keyPrefix, int width, int height, Duration
 		Duration replay, Duration startupTimeout, int historyChunkSize,
 		int sendQueueFrames) {
 
+	/** The heatmap counts blocks of this many pixels squared. */
+	static final int HEAT_BLOCK = 10;
+
 	/** An update has 20 bits for the position of a pixel. */
 	private static final int MAX_PIXELS = 1 << 20;
 
@@ -48,6 +51,18 @@ public record CanvasProperties(String keyPrefix, int width, int height, Duration
 	/** Position of a pixel in the packed canvas and in updates: row by row from the top left. */
 	public int indexOf(int x, int y) {
 		return y * width + x;
+	}
+
+	int heatColumns() {
+		return Math.ceilDiv(width, HEAT_BLOCK);
+	}
+
+	int heatBlocks() {
+		return heatColumns() * Math.ceilDiv(height, HEAT_BLOCK);
+	}
+
+	int heatBlockOf(int index) {
+		return index / width / HEAT_BLOCK * heatColumns() + index % width / HEAT_BLOCK;
 	}
 
 	/** Two pixels share a byte: 4 bits each, 16 colours. */

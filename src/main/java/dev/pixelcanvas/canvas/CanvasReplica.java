@@ -52,6 +52,15 @@ public class CanvasReplica implements SmartLifecycle {
 	/** Guarded by this, like nextOffset. */
 	private byte[] pixels;
 
+	/** How often each block was painted. */
+	private int[] heat;
+
+	/**
+	 * Pixels before this offset are already in heat. Reading a pixel again does no harm to the canvas,
+	 * but it would be counted twice.
+	 */
+	private long countFrom;
+
 	private long nextOffset;
 
 	private volatile long savedOffset;
@@ -68,6 +77,10 @@ public class CanvasReplica implements SmartLifecycle {
 	/** The packed canvas: 4 bits per pixel, the even position in the high half of each byte. */
 	public synchronized byte[] snapshot() {
 		return pixels.clone();
+	}
+
+	synchronized int[] heat() {
+		return heat.clone();
 	}
 
 	/** How many pixels this node has read from the log. */
@@ -92,12 +105,14 @@ public class CanvasReplica implements SmartLifecycle {
 			if (checkpoint.nextOffset() > end) {
 				log.warn("The checkpoint is ahead of the log, so the log is a new one. Starting from its beginning.");
 				checkpoints.delete();
-				checkpoint = new Checkpoint(checkpoint.pixels(), 0);
+				checkpoint = new Checkpoint(checkpoint.pixels(), checkpoint.heat(), 0);
 			}
 			from = Math.max(begin, Math.min(checkpoint.nextOffset(), recent == null ? end : recent.offset()));
 		}
 		synchronized (this) {
 			pixels = checkpoint.pixels();
+			heat = checkpoint.heat();
+			countFrom = checkpoint.nextOffset();
 			nextOffset = from;
 			savedOffset = checkpoint.nextOffset();
 		}
@@ -119,7 +134,7 @@ public class CanvasReplica implements SmartLifecycle {
 		}
 		catch (DataAccessException ex) {
 			log.warn("No checkpoint, rebuilding the canvas from the log: {}", ex.toString());
-			return new Checkpoint(new byte[properties.snapshotBytes()], 0);
+			return Checkpoint.empty(properties);
 		}
 	}
 
@@ -133,6 +148,9 @@ public class CanvasReplica implements SmartLifecycle {
 				int at = pixel.index() / 2;
 				pixels[at] = (byte) (pixel.index() % 2 == 0 ? pixel.color() << 4 | pixels[at] & 0x0F
 						: pixels[at] & 0xF0 | pixel.color());
+				if (record.offset() >= countFrom) {
+					heat[properties.heatBlockOf(pixel.index())]++;
+				}
 			}
 			nextOffset = record.offset() + 1;
 			notifyAll();
@@ -172,7 +190,7 @@ public class CanvasReplica implements SmartLifecycle {
 			if (!isRunning() || nextOffset <= savedOffset) {
 				return;
 			}
-			checkpoint = new Checkpoint(pixels.clone(), nextOffset);
+			checkpoint = new Checkpoint(pixels.clone(), heat.clone(), nextOffset);
 		}
 		try {
 			checkpoints.save(checkpoint);

@@ -2,7 +2,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong giai đoạn 4 (độ bền), và phần tua lại lịch sử cùng chống bot của **giai đoạn 5**. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 5 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -36,13 +36,14 @@ Trình duyệt ──> nginx ────┤           ├
 
 - **Log trong Kafka là canvas.** Một ô được coi là đã tô khi nằm trong log, và thứ tự trong log quyết định ô nào mới hơn. Mọi thứ khác đều dựng lại được từ log. Topic có một partition (để có một thứ tự duy nhất) và được giữ mãi mãi.
 - **Mỗi node giữ canvas trong RAM** (4 bit mỗi ô, 500 KB) bằng cách đọc log, và phục vụ snapshot từ đó. Không dùng consumer group, vì group sẽ *chia* ô cho các node.
-- **Redis** giữ cooldown và một checkpoint, lưu mỗi 5 giây nếu canvas thay đổi. Checkpoint chỉ giúp node khởi động nhanh, mất cũng không sao.
+- **Redis** giữ cooldown, giới hạn theo IP và một checkpoint (canvas, số đếm của heatmap và vị trí trong log), lưu mỗi 5 giây nếu canvas thay đổi. Checkpoint chỉ giúp node khởi động nhanh, mất cũng không sao.
 - **Node chỉ nhận client khi đã đọc hết log**, nên không bao giờ phục vụ canvas cũ.
 - **Không hụt ô khi mới vào:** server đăng ký client rồi mới gửi `hello`, client nhận `hello` rồi mới tải snapshot. Update đến trong lúc tải được giữ lại và áp dụng sau.
 - **Snapshot được cache 1 giây:** khi nhiều người vào cùng lúc, chỉ khoảng một request mỗi giây tới app. Snapshot cũ có thể thiếu những ô mới nhất, nên ngay sau `hello` node gửi lại các ô của 10 giây gần nhất (`canvas.replay`).
 - **Frame binary, 3 byte mỗi ô** (big-endian): 20 bit vị trí (`y * width + x`), 4 bit màu. Vì vậy canvas tối đa 1.048.576 ô. Các message điều khiển (`hello`, `rejected`, lệnh tô) vẫn là JSON cho dễ đọc.
 - **Không sai màu khi hai người tô cùng một ô:** mọi node đọc cùng một log theo cùng thứ tự, và WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt.
 - **Tua lại lịch sử:** log được phục vụ theo từng khúc 100.000 ô ở `/api/history/{id}/{khúc}`. Khúc đã đầy không bao giờ đổi, nên được cache vĩnh viễn và chỉ đọc từ Kafka một lần. `id` gồm ID của topic, để cache không trả nhầm lịch sử của một canvas khác. Trình duyệt tải các khúc rồi tự phát lại.
+- **Heatmap:** mỗi node đếm số lần tô của từng khối 10 x 10 ô ngay khi đọc log, nên `/api/heatmap` chỉ trả về 10.000 số có sẵn trong RAM. Đọc lại một ô của log hai lần không làm sai canvas, nhưng làm sai số đếm. Vì vậy số đếm và vị trí trong log được lưu cùng một lúc, và ô nào đã đếm thì bỏ qua.
 - **Chống bot bằng ba lớp,** lớp rẻ nhất chặn trước. Cấu hình ở `canvas.limits`:
   1. Mỗi kết nối: gửi quá 20 message liền một lúc, hoặc quá 5 message/giây kéo dài, thì bị ngắt. Tính trong RAM, không gọi Redis.
   2. Mỗi địa chỉ IP: tối đa 50 kết nối tới một node.
@@ -170,10 +171,6 @@ CPU phần Java của app, JFR 12 giây:
 
 Chi phí còn lại chủ yếu là gửi một frame cho mỗi client, tức là việc bắt buộc phải làm. Tối ưu thêm trên một node không còn đáng.
 
-### Còn lại
-
-- Đo 10.000 kết nối, với k6 trên một máy khác.
-
 ## Giai đoạn 3: nhiều node (xong)
 
 Hai node sau nginx, tất cả chung một máy với k6. Mỗi mức đo một lần, 14 giây.
@@ -241,6 +238,24 @@ Trong cả hai lần, một người dùng thật ở IP khác vẫn tô đượ
 docker run --rm -i --network pixel-canvas_default -e URL=ws://nginx/ws grafana/k6:2.4.0 run - < loadtest/bot.js
 ```
 
-### Còn lại
+### Heatmap (xong)
 
-- Heatmap: khu vực nào được tô nhiều nhất.
+Nút "Heatmap" thay bức tranh bằng bản đồ số lần tô: càng đậm là càng được tô nhiều, trắng là chưa ai tô. Thang màu là thang log, vì vài khối nóng nhất được tô gấp hàng nghìn lần các khối khác. Số liệu tự cập nhật sau mỗi 5 giây.
+
+Đo với 1 triệu ô, Chrome chung máy với cụm hai node:
+
+| | |
+|:--|---:|
+| Từ lúc bấm nút đến khi hiện heatmap | 53 ms |
+| Kích thước `/api/heatmap` | 27 KB |
+| nginx trả lời từ cache | khoảng 0,5 ms |
+| p99 ở 1000 kết nối, 500 ô/giây (đo hai lần) | 124 và 127 ms |
+
+- p99 không chậm đi so với trước khi có heatmap (121-145 ms).
+- **Đếm đúng một lần:** sau hai lần load test, tổng số đếm trên mỗi node là 1.029.980, bằng đúng số ô đã ghi. Khởi động lại cả hai node từ checkpoint, số đếm của từng khối vẫn y nguyên.
+
+## Có thể làm tiếp
+
+- Đo 10.000 kết nối, với k6 trên một máy khác.
+- CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
+- Dự phòng cho Redis, Kafka và nginx.

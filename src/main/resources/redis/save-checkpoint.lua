@@ -1,7 +1,7 @@
 -- Replaces the checkpoint unless the stored one is as new or newer: all nodes save theirs.
--- KEYS: pixels, offset    ARGV: pixels, offset
-if tonumber(ARGV[2]) <= tonumber(redis.call('GET', KEYS[2]) or '-1') then
+-- KEYS: checkpoint    ARGV: offset, pixels, heat
+if tonumber(ARGV[1]) <= tonumber(redis.call('HGET', KEYS[1], 'offset') or '-1') then
   return 0
 end
-redis.call('MSET', KEYS[1], ARGV[1], KEYS[2], ARGV[2])
+redis.call('HSET', KEYS[1], 'offset', ARGV[1], 'pixels', ARGV[2], 'heat', ARGV[3])
 return 1

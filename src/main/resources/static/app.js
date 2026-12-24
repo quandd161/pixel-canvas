@@ -5,11 +5,12 @@ const PALETTE = [
   '#ffffff', '#e4e4e4', '#888888', '#222222', '#ffa7d1', '#e50000', '#e59500', '#a06a42',
   '#e5d900', '#94e044', '#02be01', '#00d3dd', '#0083c7', '#0000ea', '#cf6ee4', '#820080',
 ];
-// As little-endian 32-bit numbers: alpha, blue, green, red.
-const RGBA = PALETTE.map((hex) => {
+// As a little-endian 32-bit number: alpha, blue, green, red.
+function toPixel(hex) {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
   return (255 << 24 | b << 16 | g << 8 | r) >>> 0;
-});
+}
+const RGBA = PALETTE.map(toPixel);
 
 const $ = (id) => document.getElementById(id);
 const viewport = $('viewport');
@@ -43,7 +44,8 @@ function scheduleDraw() {
   dirty = true;
   requestAnimationFrame(() => {
     dirty = false;
-    ctx.putImageData((playback ?? { image }).image.data, 0, 0); // playback: see history.js
+    // See history.js and heatmap.js. Both replace the picture while they are open.
+    ctx.putImageData((playback ?? heatmap ?? { image }).image.data, 0, 0);
   });
 }
 
@@ -54,7 +56,7 @@ function applyFrame(frame) {
     const packed = frame[i] << 16 | frame[i + 1] << 8 | frame[i + 2];
     image.pixels[packed >> 4] = RGBA[packed & 15];
   }
-  if (!playback) scheduleDraw();
+  if (!playback && !heatmap) scheduleDraw();
 }
 
 async function loadSnapshot(forSocket) {
@@ -192,7 +194,8 @@ viewport.addEventListener('pointerdown', (event) => {
 });
 viewport.addEventListener('pointermove', (event) => {
   const pixel = pixelAt(event);
-  $('position').textContent = pixel ? `${pixel.x}, ${pixel.y}` : '';
+  $('position').textContent = !pixel ? '' : `${pixel.x}, ${pixel.y}`
+    + (heatmap ? `: khối này được tô ${countFormat.format(heatAt(pixel))} lần` : '');
   if (!drag) return;
   const dx = event.clientX - drag.startX;
   const dy = event.clientY - drag.startY;
@@ -205,7 +208,7 @@ viewport.addEventListener('pointermove', (event) => {
 });
 viewport.addEventListener('pointerup', (event) => {
   const pixel = pixelAt(event);
-  if (drag && !drag.moved && pixel && !playback) paint(pixel.x, pixel.y);
+  if (drag && !drag.moved && pixel && !playback && !heatmap) paint(pixel.x, pixel.y);
   drag = null;
 });
 viewport.addEventListener('pointercancel', () => { drag = null; });
@@ -226,4 +229,4 @@ PALETTE.forEach((hex, index) => {
   };
   $('palette').append(button);
 });
-addEventListener('load', connect); // once history.js is there too
+addEventListener('load', connect); // once the other scripts are there too
