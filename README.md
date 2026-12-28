@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 8 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 9 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -26,7 +26,7 @@ docker compose --profile cluster up -d --build --wait
 docker compose --profile cluster rm -sf app nginx       # tắt cụm, giữ Redis và Kafka
 ```
 
-Chạy cụm có dự phòng: 3 Kafka, 2 Redis, 3 Sentinel, 2 node, cũng ở http://localhost:8090. Cụm này có bức tranh riêng và cần khoảng 2 GB RAM:
+Chạy cụm có dự phòng: 2 nginx, 3 Kafka, 2 Redis, 3 Sentinel, 2 node, ở http://172.30.77.10. Địa chỉ này do hai nginx dùng chung và chỉ mở được trên Linux. Trên macOS và Windows hãy dùng http://localhost:8090, nhưng cổng này luôn dẫn tới nginx thứ nhất nên không có dự phòng cho nginx. Cụm này có bức tranh riêng và cần khoảng 2 GB RAM:
 
 ```bash
 ./mvnw package
@@ -81,11 +81,13 @@ Trình duyệt ──> nginx ────┤           ├
 - **Dự phòng** (`compose.ha.yml`), mỗi loại dữ liệu một mức an toàn:
   - *Kafka* giữ bức tranh nên không được mất ô nào. Mỗi ô có 3 bản, và chỉ được tính là đã tô khi ít nhất 2 broker đã có nó.
   - *Redis* chỉ giữ cooldown và checkpoint nên chép sang bản dự phòng sau khi đã trả lời, nhanh hơn. Khi primary chết, vài ghi cuối có thể mất: cùng lắm là có người được tô sớm một lần.
+  - *nginx* không giữ dữ liệu gì cần sao chép. Hai nginx dùng chung một địa chỉ ảo do keepalived (VRRP) giữ. nginx đang phục vụ chết hoặc treo thì con kia nhận địa chỉ đó.
   - Ba Sentinel theo dõi Redis. Phải có 2 Sentinel đồng ý thì mới thay primary, để một Sentinel bị mất mạng không tự ý thay.
 - **Theo dõi:** Prometheus hỏi từng node mỗi 5 giây, không qua nginx. App đo hai độ trễ dưới dạng histogram, vì không thể cộng hay lấy trung bình p99 của nhiều node:
   - `canvas_place_seconds`: từ lúc node nhận lệnh tô đến lúc có kết quả, theo từng loại kết quả.
   - `canvas_log_delay_seconds`: từ lúc tô, trên bất kỳ node nào, đến lúc node này đọc được ô đó.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
+- **Client tự nhận ra kết nối đã chết:** khi không ai vẽ, node gửi một frame rỗng mỗi 4 giây (`canvas.heartbeat`). Client không nhận được gì trong 12 giây thì kết nối lại. Trình duyệt không tự biết, vì một proxy bị treo không đóng kết nối.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
 Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`), cảnh báo ở `monitoring/alerts.yml`, cách gửi cảnh báo ở cuối `compose.yml`.
@@ -128,7 +130,7 @@ CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false \
 loadtest/failover.sh kafka-2 kill       # hoặc pause: treo thay vì chết
 ```
 
-Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log. Script báo lỗi nếu có ô bị mất, hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
+Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log. Script báo lỗi nếu có ô bị mất (trừ những ô gửi đi khi kết nối của người tô đang đứt), hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
 
 ## CI
 
@@ -136,20 +138,20 @@ Mỗi lần push lên `main` hoặc mở pull request, GitHub Actions chạy ba 
 
 - **test:** toàn bộ test, với Redis và Kafka thật qua Testcontainers.
 - **config:** kiểm tra file compose, cảnh báo, dashboard, script và chính workflow.
-- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary rồi giết một broker. Đạt khi không mất ô nào, và có email báo sự cố rồi email báo đã hết.
+- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary, một broker, rồi nginx đang phục vụ. Đạt khi không mất ô nào, và có email báo sự cố rồi email báo đã hết.
 
 CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đổi theo từng lần chạy.
 
 ## Giới hạn đã biết
 
 - Chưa đo mức 10.000 kết nối.
-- Tô ô là at-most-once: ô đang trên đường tới một node vừa chết sẽ mất, và người tô không được báo.
+- Tô ô là at-most-once: ô đang trên đường tới một node hoặc nginx vừa chết sẽ mất, và người tô chỉ thấy "Mất kết nối". Khi nginx bị treo thì có thể mất vài ô mỗi người, vì phải vài giây sau client mới biết.
 - Có khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất hoặc đến quá muộn. Dễ gặp nhất khi một broker vừa chết.
 - Log chỉ có thêm chứ không bớt. Đo được khoảng 12 byte mỗi ô khi ghi theo lô lớn; ghi lẻ thì tốn hơn.
 - Xóa topic Kafka thì phải khởi động lại mọi node.
 - Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
 - Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
-- nginx vẫn chỉ có một bản. Cụm có dự phòng chạy hết trên một máy, nên chịu được một tiến trình chết chứ không chịu được cả máy chết. Muốn vậy phải chia ra ít nhất 3 máy.
+- Cụm có dự phòng chạy hết trên một máy, nên chịu được một tiến trình chết chứ không chịu được cả máy chết. Muốn vậy phải chia ra ít nhất 3 máy.
 - `compose.yml` thường chỉ có một Redis và một Kafka. Thiếu một trong hai thì vẫn xem được canvas nhưng không tô được.
 - Số bản sao của log được đặt lúc tạo topic. Đổi `canvas.log-replicas` sau đó không thêm bản sao cho topic đã có.
 - `uid` vẫn do trình duyệt tự sinh. Để server cấp cũng không giúp gì, vì bot có thể xin thêm; giới hạn thật nằm ở địa chỉ IP. Bot có nhiều IP thì vẫn qua được, muốn chặn phải thêm CAPTCHA hoặc đăng nhập.
@@ -380,8 +382,30 @@ Những điều chỉ lộ ra khi thử thật:
 
 Prometheus, Alertmanager và cụm chạy chung một máy, nên máy chết thì không có thư nào. Muốn biết điều đó cần một dịch vụ theo dõi từ bên ngoài.
 
+## Giai đoạn 9: dự phòng cho nginx (xong)
+
+100 người tô, tổng cộng 50 ô/giây, mỗi tình huống đo 1-2 lần:
+
+| Sự cố | Gián đoạn | Ô đã gửi | Ô bị mất |
+|:--|---:|---:|---:|
+| Giết nginx đang phục vụ | 2,7 giây | 1391 | 2 |
+| nginx đang phục vụ bị treo | 4,4-4,6 giây | 1156 và 1150 | 170 và 190 |
+
+Cả 100 người đều tự kết nối lại. Riêng việc chuyển địa chỉ mất khoảng 1,9 giây, hoặc 4 giây nếu chỉ các tiến trình worker của nginx bị treo.
+
+**Có nginx thứ hai chưa đủ: người chỉ ngồi xem không biết kết nối đã chết.** Thử với hai tab Chrome không vẽ gì, rồi treo nginx đang phục vụ:
+
+| | Sau khi nginx bị treo |
+|:--|:--|
+| Không có heartbeat | Sau 20 giây vẫn ghi "Đã kết nối", và không thấy ô mới người khác vẽ |
+| Có heartbeat | Kết nối lại sau 12,8 giây, và thấy ô mới |
+
+Người đang vẽ thì nhận ra sớm hơn: ô tiếp theo họ gửi sẽ tới nginx mới, nginx này không biết kết nối đó nên từ chối ngay.
+
+Mất nginx dự phòng thì không ai nhận ra, nhưng lần hỏng sau sẽ làm sập cả trang. Vì vậy cảnh báo `NginxDown` gửi thư sau khoảng 1 phút.
+
 ## Có thể làm tiếp
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
 - CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
-- Dự phòng cho nginx, và chia cụm ra nhiều máy.
+- Chia cụm ra nhiều máy.

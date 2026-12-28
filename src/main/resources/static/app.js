@@ -24,6 +24,8 @@ let socket = null;
 let retries = 0;
 let cooldownMs = 0;
 let readyAt = 0;
+let lastMessageAt = 0;
+let maxSilenceMs = 12000; // until the server says how often it sends something
 
 // ---- Canvas state ----
 
@@ -94,7 +96,10 @@ function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?uid=${userId()}`);
   ws.binaryType = 'arraybuffer';
   socket = ws;
+  lastMessageAt = Date.now();
   ws.onmessage = (event) => {
+    if (socket !== ws) return; // given up, but it hung and now sends old pixels after all
+    lastMessageAt = Date.now();
     if (event.data instanceof ArrayBuffer) {
       const frame = new Uint8Array(event.data);
       if (pending) pending.push(frame);
@@ -105,19 +110,30 @@ function connect() {
     if (message.type === 'hello') onHello(ws, message);
     else if (message.type === 'rejected') onRejected(message);
   };
-  ws.onclose = (event) => {
-    if (socket !== ws) return;
-    socket = null;
-    // Random delay, so that a server restart does not bring every client back at the same moment.
-    const delay = Math.random() * Math.min(30000, 1000 * 2 ** retries++);
-    $('status').textContent = event.code === 1008 // refused by the server
-      ? 'Quá nhiều kết nối hoặc thao tác, đang thử lại…' : 'Mất kết nối, đang thử lại…';
-    setTimeout(connect, delay);
-  };
+  ws.onclose = (event) => reconnect(ws, event.code === 1008 // refused by the server
+    ? 'Quá nhiều kết nối hoặc thao tác, đang thử lại…' : 'Mất kết nối, đang thử lại…');
 }
+
+function reconnect(ws, status) {
+  if (socket !== ws) return;
+  socket = null;
+  $('status').textContent = status;
+  // Random delay, so that a server restart does not bring every client back at the same moment.
+  setTimeout(connect, Math.random() * Math.min(30000, 1000 * 2 ** retries++));
+}
+
+// A server or proxy that hangs, or loses its power, does not close the connection. Even close() would
+// wait for its answer, so do not wait for onclose.
+setInterval(() => {
+  const ws = socket;
+  if (!ws || Date.now() - lastMessageAt < maxSilenceMs) return;
+  ws.close();
+  reconnect(ws, 'Mất kết nối, đang thử lại…');
+}, 1000);
 
 function onHello(ws, hello) {
   cooldownMs = hello.cooldownMs;
+  maxSilenceMs = 3 * hello.heartbeatMs;
   pending = [];
   if (width !== hello.width || height !== hello.height) {
     width = canvas.width = hello.width;

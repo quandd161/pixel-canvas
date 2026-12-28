@@ -1,8 +1,10 @@
-# The cluster without a single point of failure in Kafka or Redis. It is a project of its own, with its
-# own volumes, but uses the same port 8090 as the simple cluster:
+# The cluster without a single point of failure. It is a project of its own, with its own volumes, but uses
+# the same port 8090 as the simple cluster:
 #   docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
 # To stop it and delete its canvas: the same with "down -v" instead of "up ...".
 # Everything runs on this one machine, so it survives a dead process, not a dead machine.
+# Two nginx share the address 172.30.77.10. Only Linux can open it directly; port 8090 always leads to the
+# first nginx, so it does not survive that one.
 name: pixel-canvas-ha
 
 # Docker forgets the name of a container that dies, and looking up an unknown name can block for ten
@@ -38,6 +40,17 @@ x-redis: &redis
       # Redis writes its modules there too, but the image adds them on every start, and twice is an error.
       sed -i '/^loadmodule/d' /data/redis.conf
       exec docker-entrypoint.sh redis-server /data/redis.conf
+
+x-nginx: &nginx
+  build: keepalived
+  image: pixel-canvas-ha-nginx
+  cap_add: [NET_ADMIN] # to add and remove the shared address
+  healthcheck:
+    # Itself, and whoever has the shared address.
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://172.30.77.10/"]
+    interval: 2s
+    timeout: 2s
+    retries: 10
 
 x-sentinel: &sentinel
   image: redis:8-alpine
@@ -178,12 +191,35 @@ services:
       sentinel-3:
         condition: service_healthy
 
+  nginx:
+    <<: *nginx
+    networks:
+      default:
+        ipv4_address: 172.30.77.31
+
+  nginx-2:
+    <<: *nginx
+    extends:
+      file: compose.yml
+      service: nginx
+    networks:
+      default:
+        ipv4_address: 172.30.77.32
+    ports: !reset []
+    depends_on:
+      app:
+        condition: service_healthy
+      nginx: # so that the first one gets the shared address
+        condition: service_healthy
+
   redis-exporter:
     extra_hosts: *hosts
 
 configs:
   redis-targets:
     content: '[{"targets": ["redis:6379", "redis-2:6379"]}]'
+  nginx-targets:
+    content: '[{"targets": ["nginx:8081", "nginx-2:8081"]}]'
 
 networks:
   default:

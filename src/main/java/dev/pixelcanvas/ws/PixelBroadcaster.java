@@ -31,7 +31,8 @@ import org.springframework.web.socket.WebSocketSession;
  * <p>
  * A frame is binary, 3 bytes per pixel in big-endian order: 20 bits position, 4 bits colour. The
  * pixels arrive here in the order of the log, so a client only has to apply the frames in the order
- * they arrive.
+ * they arrive. While nobody paints, an empty frame now and then tells the clients that the
+ * connection is alive: a browser would not notice otherwise when a proxy hangs.
  */
 @Component
 class PixelBroadcaster implements PixelListener {
@@ -51,6 +52,11 @@ class PixelBroadcaster implements PixelListener {
 
 	private final long replayNanos;
 
+	private final long heartbeatNanos;
+
+	/** Guarded by sendLock. */
+	private long lastFrameNanos = System.nanoTime();
+
 	private final Object waitingLock = new Object();
 
 	private List<PixelEvent> waiting = new ArrayList<>();
@@ -65,6 +71,7 @@ class PixelBroadcaster implements PixelListener {
 
 	PixelBroadcaster(CanvasProperties properties, MeterRegistry meters) {
 		this.replayNanos = properties.replay().toNanos();
+		this.heartbeatNanos = properties.heartbeat().toNanos();
 		this.queueFrames = properties.sendQueueFrames();
 		this.pixelsPerFrame = meters.summary("canvas.frame.pixels");
 		this.sent = meters.counter("canvas.frames.sent");
@@ -117,11 +124,14 @@ class PixelBroadcaster implements PixelListener {
 	void flush() {
 		List<PixelEvent> batch;
 		synchronized (waitingLock) {
-			if (waiting.isEmpty()) {
-				return;
-			}
 			batch = waiting;
-			waiting = new ArrayList<>();
+			if (!batch.isEmpty()) {
+				waiting = new ArrayList<>();
+			}
+		}
+		if (batch.isEmpty()) {
+			sendHeartbeatIfDue();
+			return;
 		}
 		byte[] frame = encodeNewest(batch);
 		pixelsPerFrame.record(frame.length / BYTES_PER_PIXEL);
@@ -130,8 +140,21 @@ class PixelBroadcaster implements PixelListener {
 		synchronized (sendLock) {
 			forgetOldFrames();
 			recent.addLast(new SentFrame(System.nanoTime(), frame));
-			clients.values().forEach(client -> send(client, new BinaryMessage(frame)));
+			sendToAll(frame);
 		}
+	}
+
+	private void sendHeartbeatIfDue() {
+		synchronized (sendLock) {
+			if (System.nanoTime() - lastFrameNanos >= heartbeatNanos) {
+				sendToAll(new byte[0]);
+			}
+		}
+	}
+
+	private void sendToAll(byte[] frame) {
+		lastFrameNanos = System.nanoTime();
+		clients.values().forEach(client -> send(client, new BinaryMessage(frame)));
 	}
 
 	private byte[] recentPixels() {

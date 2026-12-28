@@ -101,6 +101,8 @@ services:
     configs:
       - source: redis-targets
         target: /etc/prometheus/redis-targets.json
+      - source: nginx-targets
+        target: /etc/prometheus/nginx-targets.json
     mem_limit: 512m
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
@@ -181,6 +183,8 @@ services:
 configs:
   redis-targets:
     content: '[{"targets": ["redis:6379"]}]'
+  nginx-targets:
+    content: '[{"targets": ["nginx:8081"]}]'
   # Here instead of in monitoring/, because Alertmanager cannot read environment variables and the password
   # must not be in Git. Compose fills in the ALERT_ values from the file .env.
   alertmanager:

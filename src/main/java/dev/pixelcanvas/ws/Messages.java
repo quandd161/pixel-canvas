@@ -14,10 +14,10 @@ final class Messages {
 	}
 
 	/** First message on a connection: from here on the client receives every update. */
-	record Hello(String type, int width, int height, long cooldownMs) {
+	record Hello(String type, int width, int height, long cooldownMs, long heartbeatMs) {
 
-		Hello(int width, int height, long cooldownMs) {
-			this("hello", width, height, cooldownMs);
+		Hello(int width, int height, long cooldownMs, long heartbeatMs) {
+			this("hello", width, height, cooldownMs, heartbeatMs);
 		}
 
 	}

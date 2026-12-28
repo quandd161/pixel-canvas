@@ -25,6 +25,11 @@ scrape_configs:
     static_configs:
       - targets: [alertmanager:9093]
 
+  # The list differs between compose.yml and compose.ha.yml, like the one of Redis.
+  - job_name: nginx
+    file_sd_configs:
+      - files: [/etc/prometheus/nginx-targets.json]
+
   # One exporter asks every Redis. The list differs between compose.yml and compose.ha.yml.
   - job_name: redis
     metrics_path: /scrape

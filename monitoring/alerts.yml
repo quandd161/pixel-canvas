@@ -24,6 +24,13 @@ groups:
         annotations:
           summary: "Chỉ còn {{ $value }} trong 2 node"
 
+      # With two of them nobody notices, but the next failure would take the canvas offline.
+      - alert: NginxDown
+        expr: up{job="nginx"} == 0
+        for: 1m # also while the cluster is starting
+        annotations:
+          summary: "{{ $labels.instance }} không trả lời"
+
       - alert: LogNotFullyReplicated
         expr: |
           min(canvas_log_replicas_in_sync) < max(canvas_log_replicas) or min(canvas_log_replicas_in_sync) == 0

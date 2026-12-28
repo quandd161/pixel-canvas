@@ -35,7 +35,7 @@ class PixelBroadcasterTests {
 
 	private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
-	private PixelBroadcaster broadcaster = broadcaster(Duration.ofMinutes(1));
+	private PixelBroadcaster broadcaster = broadcaster(Duration.ofMinutes(1), Duration.ofMinutes(1));
 
 	private record Pixel(int index, int color) {
 	}
@@ -81,12 +81,28 @@ class PixelBroadcasterTests {
 
 	@Test
 	void pixelsOlderThanTheReplayPeriodAreNotRepeated() throws Exception {
-		broadcaster = broadcaster(Duration.ofMillis(20));
+		broadcaster = broadcaster(Duration.ofMillis(20), Duration.ofMinutes(1));
 		broadcaster.onPixel(new PixelEvent(1, 1));
 		broadcaster.flush();
 		Thread.sleep(50);
 
 		assertThat(connect("late").poll(200, TimeUnit.MILLISECONDS)).isNull();
+	}
+
+	@Test
+	void clientsReceiveAnEmptyFrameOnlyWhenNobodyPaintsForAWhile() throws Exception {
+		broadcaster = broadcaster(Duration.ofMinutes(1), Duration.ofMillis(300));
+		BlockingQueue<List<Pixel>> frames = connect("a");
+		broadcaster.onPixel(new PixelEvent(1, 1));
+		broadcaster.flush();
+		broadcaster.flush(); // too early
+		Thread.sleep(350);
+		broadcaster.flush();
+		broadcaster.flush(); // too early again
+
+		assertThat(next(frames)).containsExactly(new Pixel(1, 1));
+		assertThat(next(frames)).isEmpty();
+		assertThat(frames.poll(200, TimeUnit.MILLISECONDS)).isNull();
 	}
 
 	@Test
@@ -128,10 +144,10 @@ class PixelBroadcasterTests {
 		assertThat(meters.get("canvas.clients").gauge().value()).isEqualTo(1);
 	}
 
-	private PixelBroadcaster broadcaster(Duration replay) {
+	private PixelBroadcaster broadcaster(Duration replay, Duration heartbeat) {
 		return new PixelBroadcaster(
 				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, 1,
-						QUEUE_FRAMES), meters);
+						heartbeat, QUEUE_FRAMES), meters);
 	}
 
 	/** Connects a client that, like a real session, consumes the buffer of each message it sends. */

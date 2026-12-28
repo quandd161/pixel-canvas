@@ -13,11 +13,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * misses
  * @param startupTimeout how long a starting node may take to read the log
  * @param historyChunkSize pixels per chunk of the history
+ * @param heartbeat after this long without a pixel, clients are sent an empty frame
  * @param sendQueueFrames how many frames may queue up for one client before it is dropped
  */
 @ConfigurationProperties("canvas")
 public record CanvasProperties(String keyPrefix, int width, int height, Duration cooldown, Duration snapshotMaxAge,
-		Duration replay, Duration startupTimeout, int historyChunkSize,
+		Duration replay, Duration startupTimeout, int historyChunkSize, Duration heartbeat,
 		int sendQueueFrames) {
 
 	/** The heatmap counts blocks of this many pixels squared. */

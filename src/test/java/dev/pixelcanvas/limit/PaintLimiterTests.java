@@ -100,7 +100,7 @@ class PaintLimiterTests {
 
 	private PaintLimiter limiter(Duration interval) throws IOException {
 		CanvasProperties canvas = new CanvasProperties("limits-" + UUID.randomUUID(), 4, 1, INTERVAL, Duration.ZERO,
-				Duration.ZERO, Duration.ZERO, 1, 1);
+				Duration.ZERO, Duration.ZERO, 1, Duration.ZERO, 1);
 		return new PaintLimiter(redis, canvas, new LimitProperties(true, interval, 2, 1));
 	}
 

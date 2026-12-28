@@ -88,7 +88,8 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		session.getAttributes().put(ADDRESS, address);
 		session.getAttributes().put(BUDGET, new MessageBudget());
 		session.getAttributes().put(USER, userId);
-		Hello hello = new Hello(properties.width(), properties.height(), properties.cooldown().toMillis());
+		Hello hello = new Hello(properties.width(), properties.height(), properties.cooldown().toMillis(),
+				properties.heartbeat().toMillis());
 		session.getAttributes().put(CLIENT, broadcaster.add(session, message(hello)));
 	}
 

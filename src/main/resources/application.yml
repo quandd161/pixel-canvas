@@ -53,6 +53,7 @@ canvas:
   checkpoint-interval: 5s
   startup-timeout: 2m
   history-chunk-size: 100000
+  heartbeat: 4s # an empty frame when nobody paints, so that clients notice a dead connection
   flush-interval: 100ms # everything painted in this time goes out as one frame
   send-queue-frames: 50 # about 5 seconds behind at one frame per flush
   limits:

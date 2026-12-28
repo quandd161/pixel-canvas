@@ -28,6 +28,8 @@ const rejected = new Counter('pixels_rejected');
 const silence = new Trend('silence_ms');
 const reconnectTime = new Trend('reconnect_ms');
 const unexpectedCloses = new Counter('unexpected_closes');
+// Painted when the connection was about to break, or already dead without a sign. These may be lost.
+const inDoubt = new Counter('pixels_in_doubt');
 
 export const options = {
   scenarios: {
@@ -92,6 +94,7 @@ function nextPosition() {
 }
 
 function measure(frame) {
+  if (frame.length === 0) return; // only says that the connection is alive
   const now = Date.now();
   observed.add(frame.length / 3);
   if (lastFrameAt > measureFrom) silence.add(now - lastFrameAt);
@@ -120,6 +123,7 @@ function open(i, countFrame) {
   let closedAt = 0;
   let painter = null;
   let lastPainted = 0;
+  let paintedAt = []; // on the current connection, the last few seconds
 
   const paint = () => {
     if (ws.readyState !== 1 || Date.now() > paintUntil) return; // reconnecting, or done
@@ -128,13 +132,44 @@ function open(i, countFrame) {
     const color = Math.floor(Math.random() * COLORS);
     lastPainted = index << 4 | color;
     if (i !== 0) inFlight.set(lastPainted, Date.now());
+    paintedAt = [...paintedAt.filter((at) => Date.now() - at < 15000), Date.now()];
     ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));
   };
 
   const connect = () => {
-    ws = new WebSocket(`${URL}?uid=load-${__VU}-${i}-${startedAt}`);
-    ws.binaryType = 'arraybuffer';
-    ws.onmessage = (event) => {
+    const connection = new WebSocket(`${URL}?uid=load-${__VU}-${i}-${startedAt}`);
+    ws = connection;
+    let gone = false;
+    let watchdog = null;
+    let lastMessageAt = Date.now();
+    let maxSilenceMs = 12000;
+    const onGone = () => {
+      if (gone) return;
+      gone = true;
+      if (watchdog) clearInterval(watchdog);
+      if (closing) return;
+      if (closedAt === 0) {
+        unexpectedCloses.add(1);
+        closedAt = Date.now();
+        // The answer to a pixel can take a while, so also count those from just before the silence.
+        inDoubt.add(paintedAt.filter((at) => at > lastMessageAt - 1000).length);
+      }
+      paintedAt = [];
+      if (RECONNECT) setTimeout(connect, Math.random() * 1000); // like the browser does
+    };
+    connection.onclose = onGone;
+    if (RECONNECT) {
+      // Like the browser: whatever hangs does not close the connection.
+      watchdog = setInterval(() => {
+        if (!closing && Date.now() - lastMessageAt < maxSilenceMs) return;
+        connection.close();
+        onGone();
+      }, 1000);
+    }
+    connection.binaryType = 'arraybuffer';
+    connection.onmessage = (event) => {
+      if (gone) return;
+      lastMessageAt = Date.now();
       countFrame();
       if (typeof event.data === 'string') {
         const message = JSON.parse(event.data);
@@ -144,20 +179,13 @@ function open(i, countFrame) {
         }
         else if (message.type === 'hello') {
           checkCooldown(message.cooldownMs);
+          maxSilenceMs = 3 * message.heartbeatMs;
           if (closedAt) reconnectTime.add(Date.now() - closedAt);
           closedAt = 0;
         }
       } else if (i === 0) {
         measure(new Uint8Array(event.data));
       }
-    };
-    ws.onclose = () => {
-      if (closing) return;
-      if (closedAt === 0) {
-        unexpectedCloses.add(1);
-        closedAt = Date.now();
-      }
-      if (RECONNECT) setTimeout(connect, Math.random() * 1000); // like the browser does
     };
   };
   connect();
