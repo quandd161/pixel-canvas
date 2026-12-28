@@ -1,4 +1,4 @@
-# Shown by Prometheus and on the dashboard. To be notified as well, add an Alertmanager.
+# Shown on the dashboard, and sent by email through Alertmanager.
 # The first two are about what users notice, the others about what could fail next.
 groups:
   - name: pixel-canvas
@@ -17,9 +17,10 @@ groups:
         annotations:
           summary: "1% số ô mất hơn {{ $value | humanizeDuration }} mới được ghi"
 
+      # Not urgent, because the other node takes over. A cluster that is starting must not send a mail.
       - alert: NodeMissing
         expr: (count(up{job="app"} == 1) or vector(0)) < 2
-        for: 15s
+        for: 1m
         annotations:
           summary: "Chỉ còn {{ $value }} trong 2 node"
 
@@ -43,3 +44,14 @@ groups:
         for: 20s
         annotations:
           summary: "Có {{ $value }} Redis primary"
+
+      # Only the dashboard can show this one in time. The mail arrives once sending works again.
+      # "requests" counts every attempt. alertmanager_notifications_failed_total waits until all have failed.
+      - alert: AlertsNotDelivered
+        expr: |
+          up{job="alertmanager"} == 0
+            or sum(increase(alertmanager_notification_requests_failed_total[1m]))
+              > 0.5 * sum(increase(alertmanager_notification_requests_total[1m]))
+        for: 10s
+        annotations:
+          summary: "Cảnh báo không gửi đi được, chỉ hiện trên dashboard"

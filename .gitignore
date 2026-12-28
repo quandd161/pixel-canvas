@@ -34,3 +34,6 @@ build/
 
 ### Profiles: JFR records environment variables, which may hold secrets ###
 *.jfr
+
+### Holds the SMTP password ###
+.env

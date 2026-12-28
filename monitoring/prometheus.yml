@@ -5,6 +5,11 @@ global:
 rule_files:
   - alerts.yml
 
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
+
 scrape_configs:
   # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and
   # with it from here, so "up == 0" does not last. That is why the alert counts the nodes.
@@ -15,6 +20,10 @@ scrape_configs:
         type: A
         port: 8080
         refresh_interval: 5s
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: [alertmanager:9093]
 
   # One exporter asks every Redis. The list differs between compose.yml and compose.ha.yml.
   - job_name: redis

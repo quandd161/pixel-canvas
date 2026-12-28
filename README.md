@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 7 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 8 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -34,14 +34,25 @@ docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build 
 docker compose -f compose.yml -f compose.ha.yml --profile cluster down      # thêm -v để xóa cả bức tranh
 ```
 
-Theo dõi cụm: thêm `--profile monitoring` vào lệnh `up` của một trong hai cụm, rồi mở http://localhost:3001 (Grafana, không cần đăng nhập). Prometheus ở http://localhost:9091. Phần này cần thêm khoảng 400 MB RAM.
+Theo dõi cụm: thêm `--profile monitoring` vào lệnh `up` của một trong hai cụm, rồi mở http://localhost:3001 (Grafana, không cần đăng nhập). Prometheus ở http://localhost:9091. Cảnh báo được gửi qua email, mặc định vào hộp thư thử ở http://localhost:8025. Phần này cần thêm khoảng 450 MB RAM.
 
 ```bash
 docker compose --profile cluster --profile monitoring up -d --build --wait
-docker compose --profile monitoring rm -sf prometheus grafana redis-exporter      # tắt phần theo dõi của cụm thường
+docker compose --profile monitoring rm -sf prometheus grafana redis-exporter alertmanager mailpit      # tắt phần theo dõi của cụm thường
 ```
 
 Với cụm có dự phòng, thêm `--profile monitoring` vào cả lệnh `down`.
+
+Để nhận cảnh báo ở địa chỉ thật, tạo file `.env` (đã nằm trong `.gitignore`) rồi chạy lại lệnh `up`:
+
+```bash
+ALERT_EMAIL_TO=ban@example.com
+ALERT_EMAIL_FROM=canvas@example.com
+ALERT_SMTP_HOST=smtp.example.com:587
+ALERT_SMTP_TLS=true
+ALERT_SMTP_USER=canvas@example.com
+ALERT_SMTP_PASSWORD='...'           # giữ dấu nháy đơn; mật khẩu không được chứa dấu nháy đơn
+```
 
 ## Kiến trúc
 
@@ -77,7 +88,7 @@ Trình duyệt ──> nginx ────┤           ├
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
-Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`), cảnh báo ở `monitoring/alerts.yml`.
+Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`), cảnh báo ở `monitoring/alerts.yml`, cách gửi cảnh báo ở cuối `compose.yml`.
 
 ## Load test
 
@@ -125,7 +136,7 @@ Mỗi lần push lên `main` hoặc mở pull request, GitHub Actions chạy ba 
 
 - **test:** toàn bộ test, với Redis và Kafka thật qua Testcontainers.
 - **config:** kiểm tra file compose, cảnh báo, dashboard, script và chính workflow.
-- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary rồi giết một broker. Đạt khi không mất ô nào.
+- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary rồi giết một broker. Đạt khi không mất ô nào, và có email báo sự cố rồi email báo đã hết.
 
 CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đổi theo từng lần chạy.
 
@@ -350,11 +361,27 @@ Thử bằng `loadtest/failover.sh` trên cụm có dự phòng, với 100 ngư�
 
 **Đo không làm app chậm đi.** Ở 1000 kết nối và 500 ô/giây trên cụm thường, p99 là 131 và 132 ms (đo hai lần), nằm trong khoảng trước đây (121-145 ms), và không cảnh báo nào bật nhầm. Trong đó phía server chỉ chiếm khoảng 30 ms (p99 từ lúc tô đến lúc các node đọc được ô); phần lớn còn lại là chờ gộp 100 ms.
 
-Chưa có Alertmanager, nên cảnh báo chỉ hiện trên dashboard chứ không gửi đi đâu.
+## Giai đoạn 8: gửi cảnh báo qua email (xong)
+
+Prometheus phát hiện sự cố, Alertmanager gộp các cảnh báo rồi gửi email. Có một thư khi sự cố bắt đầu và một thư khi đã hết. Nếu có cảnh báo mới trong lúc đó, thư tiếp theo tới sau ít nhất 30 giây.
+
+Thử trên cụm có dự phòng, với 100 người tô:
+
+| Sự cố | Tiêu đề các thư nhận được |
+|:--|:--|
+| Giết Redis primary | `PaintingFails`, rồi `RedisDown PaintingIsSlow`, rồi "đã hết sự cố" |
+| Giết broker Kafka | `LogNotFullyReplicated`, rồi `PaintingIsSlow`, rồi "đã hết sự cố" |
+| Tắt hộp thư, rồi giết một node | Chưa có thư nào. 4 giây sau khi bật lại hộp thư: `AlertsNotDelivered NodeMissing` |
+
+Những điều chỉ lộ ra khi thử thật:
+
+- **Mỗi lần bật cụm đều có thư báo nhầm `NodeMissing`,** vì Prometheus chạy trước khi các node sẵn sàng. Giờ cảnh báo này chờ 1 phút. Mất một node không gấp, vì node kia vẫn phục vụ.
+- **Cảnh báo không gửi được thì cũng không thể báo qua email.** `AlertsNotDelivered` hiện trên dashboard, khoảng 30 giây sau khi hộp thư hỏng. Nó đếm từng lần thử, vì `alertmanager_notifications_failed_total` chỉ tăng khi mọi lần thử đều đã thất bại.
+
+Prometheus, Alertmanager và cụm chạy chung một máy, nên máy chết thì không có thư nào. Muốn biết điều đó cần một dịch vụ theo dõi từ bên ngoài.
 
 ## Có thể làm tiếp
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
-- Alertmanager, để gửi cảnh báo qua email hoặc chat.
 - CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
 - Dự phòng cho nginx, và chia cụm ra nhiều máy.

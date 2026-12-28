@@ -45,6 +45,11 @@ jobs:
         run: >
           docker run --rm -v "$PWD/monitoring:/monitoring:ro" --entrypoint promtool
           prom/prometheus:v3.17.0 check rules /monitoring/alerts.yml
+      - name: Alertmanager
+        run: |
+          docker compose --profile monitoring config --format json | jq -r .configs.alertmanager.content > alertmanager.yml
+          docker run --rm -v "$PWD/alertmanager.yml:/alertmanager.yml:ro" --entrypoint amtool \
+            prom/alertmanager:v0.35.1 check-config /alertmanager.yml
       - name: Dashboard
         run: jq empty monitoring/grafana/dashboards/*.json
       - name: Scripts
@@ -76,6 +81,9 @@ jobs:
         run: loadtest/failover.sh redis kill
       - name: Lose a Kafka broker
         run: loadtest/failover.sh kafka kill
+      # From the metric to the mailbox: a mail about the outages, and as the newest one that they are over.
+      - name: Alerts arrive by email
+        run: loadtest/mails.sh
       - name: Logs
         if: failure()
         run: docker compose ps --all; docker compose logs --tail 200
