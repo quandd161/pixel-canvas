@@ -56,7 +56,9 @@ services:
       CANVAS_CAPTCHA_SECRETKEY: ${CAPTCHA_SECRET_KEY:-}
       # Take the client address from nginx. Only safe because nothing else can reach the nodes.
       SERVER_FORWARD_HEADERS_STRATEGY: native
-      JAVA_TOOL_OPTIONS: -Xmx512m
+      # With less than 2 GB of memory Java chooses a collector that stops everything for up to 0.3 s.
+      # A node that runs out of memory hangs half dead, so it exits instead and Docker starts it again.
+      JAVA_TOOL_OPTIONS: -Xmx512m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError
     mem_limit: 1g
     restart: on-failure # for example when Kafka is not reachable at startup
     depends_on:

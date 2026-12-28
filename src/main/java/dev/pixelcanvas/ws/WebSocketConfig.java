@@ -1,5 +1,7 @@
 package dev.pixelcanvas.ws;
 
+import org.springframework.boot.tomcat.ConfigurableTomcatWebServerFactory;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
@@ -21,6 +23,15 @@ class WebSocketConfig implements WebSocketConfigurer {
 	public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
 		// Browsers may connect from the same origin only, which is Spring's default.
 		registry.addHandler(handler, "/ws");
+	}
+
+	/** Another two buffers per connection, also 8 KB by default. See PixelCanvasApplication for the others. */
+	@Bean
+	WebServerFactoryCustomizer<ConfigurableTomcatWebServerFactory> smallConnectionBuffers() {
+		return factory -> factory.addConnectorCustomizers(connector -> {
+			connector.setProperty("socket.appReadBufSize", "1024");
+			connector.setProperty("socket.appWriteBufSize", "1024");
+		});
 	}
 
 	@Bean

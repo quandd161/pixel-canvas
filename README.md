@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 11 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 12 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -117,7 +117,15 @@ URL=ws://localhost:8090/ws CONNECTIONS=1000 PIXELS_PER_SEC=200 loadtest/run.sh
 
 (`./mvnw package` để tạo file jar.) `key-prefix` giúp load test không vẽ lên bức tranh thật.
 
-Load test tốn nhiều RAM. JVM vừa khởi động tốn thêm nhiều CPU cho JIT, nên hãy chạy một lần cho nóng máy rồi mới lấy số. `run.sh` từ chối chạy khi máy còn dưới 5 GB trống và giới hạn k6 ở 3 GB. Đừng chạy 10.000 kết nối trên cùng máy với IDE.
+Load test tốn nhiều RAM. JVM vừa khởi động tốn thêm nhiều CPU cho JIT, nên hãy chạy một lần cho nóng máy rồi mới lấy số. `run.sh` từ chối chạy khi máy còn dưới 5 GB trống và giới hạn k6 ở 3 GB. Với hàng nghìn kết nối, hãy dùng `crowd.sh`: k6 chạy JavaScript cho từng frame nên tự nó thành điểm nghẽn.
+
+```bash
+# hàng nghìn người xem, trên cụm hai node đã bật như trên; cần JDK 25
+CONNECTIONS=10000 PIXELS_PER_SEC=50 loadtest/crowd.sh
+TARGET=app CONNECTIONS=10000 loadtest/crowd.sh      # tất cả vào một node, không qua nginx
+```
+
+`crowd.sh` đo độ trễ của mọi ô ở mọi người xem, báo lỗi nếu có người thiếu một ô, và in CPU của từng dịch vụ lẫn của chính nó. Nếu cả máy gần hết CPU thì đừng tin số đo.
 
 ### Baseline, 2026-12-24
 
@@ -155,7 +163,7 @@ CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đ
 
 ## Giới hạn đã biết
 
-- Chưa đo mức 10.000 kết nối.
+- Mức 10.000 kết nối được đo trên một máy, với người xem không tải bức tranh ban đầu (500 KB mỗi người). Ngoài thực tế còn có mạng chậm và TLS.
 - Trình duyệt gửi lại một ô tối đa 30 giây (`canvas.resend`), rồi báo cho người tô. Tải lại trang trong lúc đó thì ô đang chờ bị bỏ, và có thể đã được ghi hoặc chưa.
 - Một ô vẫn có thể bị ghi hai lần nếu bản gửi lại tới một node khác khi bản đầu còn đang trên đường vào Kafka. Cooldown che gần hết khoảng này, và chưa lần thử nào gặp.
 - Log chỉ có thêm chứ không bớt. Ở 500 ô/giây đo được khoảng 42 byte mỗi ô, trong đó 8 byte là mã của ô. Ghi theo lô lớn thì chỉ khoảng 20 byte (tính ra: 12 byte đo được trước khi có mã, cộng 8).
@@ -454,7 +462,30 @@ Trong Chrome, với widget thật và khóa thử của Cloudflare: từ lúc b�
 
 Chưa thử với khóa thật.
 
+## Giai đoạn 12: 10.000 người xem (xong)
+
+Cụm hai node sau nginx, 50 ô/giây, công cụ đo chạy chung máy (4 nhân, 8 luồng). Mỗi lần đo 12 giây, sau khi JVM đã nóng:
+
+| 10.000 người xem | p99, đo ba lần | Node chịu được cả 10.000 người? |
+|:--|---:|:--|
+| Trước khi chỉnh | 252, 305 và 374 ms | Không, hết bộ nhớ |
+| Sau khi chỉnh | 187, 186 và 185 ms | Có, p99 200 ms |
+
+Trong mọi lần đo trên cụm, từng người xem đều nhận đủ từng ô (6 triệu lượt mỗi lần). CPU cả máy khoảng 570% trên 800%, trong đó nginx 200%, mỗi node khoảng 110% và công cụ đo 95%.
+
+Lần đo đầu tiên đạt 252 ms, dưới mục tiêu 300 ms. Chỉ khi đo lại và thử dồn mọi người vào một node mới thấy hai vấn đề:
+
+- **Một node chết sẽ kéo node còn lại chết theo.** Mỗi kết nối tốn 58 KB heap, phần lớn là năm bộ đệm 8 KB của Tomcat gần như luôn rỗng. Giảm chúng xuống 1 KB thì còn khoảng 19 KB. Giờ 10.000 người ùa vào một node trong 2 giây cũng không sao, vẫn với 512 MB heap.
+- **Dọn rác dừng cả node tới 0,3 giây.** Khi có dưới 2 GB RAM, Java tự chọn bộ dọn rác Serial. Trên một node với 10.000 người:
+
+| Bộ dọn rác | p99 | Dừng lâu nhất |
+|:--|---:|---:|
+| Serial | 480 ms | 308 ms |
+| G1 (đang dùng) | 242 ms | 79 ms |
+| ZGC | 246 ms | không đo, tốn thêm khoảng 115 MB RAM |
+
+Ngoài ra, node hết bộ nhớ trước đây bị treo dở mà không thoát. Giờ nó thoát ngay để Docker khởi động lại.
+
 ## Có thể làm tiếp
 
-- Đo 10.000 kết nối, với k6 trên một máy khác.
 - Chia cụm ra nhiều máy.
