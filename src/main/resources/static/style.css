@@ -1,39 +1,92 @@
+/* Squared paper and violet ink. Panels have the square corners of the pixels. */
+:root {
+  --desk: #dde1ee;
+  --panel: #fff;
+  --ruler: #f5f6fb; /* also in grid.js */
+  --line: #b9c0dc;
+  --ink: #231a3d;
+  --quiet: #565b7d;
+  --accent: #4a268c;
+  --tint: #ece8f7;
+}
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; overflow: hidden; }
-body { background: #1c1f24; color: #eceff4; font: 14px/1.4 system-ui, sans-serif; }
+body { background: var(--desk); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
 #viewport { position: fixed; inset: 0; cursor: crosshair; touch-action: none; }
 #canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; image-rendering: pixelated; }
-header, footer {
-  position: fixed; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px);
-  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 14px;
-  padding: 8px 14px; background: #1c1f24e6; border: 1px solid #3b414b; border-radius: 8px;
+#grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+header {
+  position: fixed; inset: 0 0 auto; height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 10px;
+  background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap;
 }
-header { top: 12px; }
-footer { bottom: 12px; }
-#position { min-width: 72px; font-variant-numeric: tabular-nums; color: #aeb6c2; }
-#hint { color: #aeb6c2; }
-#palette { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
-#palette button { width: 28px; height: 28px; padding: 0; border: 1px solid #0006; border-radius: 4px; cursor: pointer; }
-#palette button[aria-checked="true"] { outline: 2px solid #fff; outline-offset: 1px; }
-header button, #history button, #heat button, #captcha button {
-  padding: 4px 12px; font: inherit; color: inherit; background: #3b414b; border: 1px solid #555d6b;
-  border-radius: 6px; cursor: pointer;
+#logo { width: 24px; height: 24px; flex: none; }
+strong { font-size: 16px; }
+#status { margin-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); }
+#status::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 7px; background: #d9730d; }
+#status.connected::before { background: #1e9e4a; }
+#position { margin-left: auto; padding: 0 6px; font-variant-numeric: tabular-nums; color: var(--quiet); }
+
+button { font: inherit; color: inherit; cursor: pointer; }
+header button, footer > button, #navigation button, #captcha button {
+  padding: 5px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 2px;
 }
-header button:disabled { cursor: progress; color: #aeb6c2; }
-button:focus-visible, input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+:is(header, footer, #navigation, #captcha) > button:hover, #navigation button:hover { background: var(--tint); border-color: var(--accent); }
+header button:disabled { cursor: progress; color: var(--quiet); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+footer, #navigation {
+  position: fixed; bottom: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 2px;
+  box-shadow: 0 4px 16px #231a3d26;
+}
+footer {
+  left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 16px); padding: 10px 12px;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 14px;
+}
+#painting { flex-direction: column; align-items: stretch; }
+#hint { text-align: center; font-variant-numeric: tabular-nums; }
+/* Runs out until the next pixel. */
+#painting::before {
+  content: ''; position: absolute; inset: 0 auto auto 0; width: 100%; height: 4px; background: var(--accent);
+  transform: scaleX(var(--waiting, 0)); transform-origin: 0 0;
+}
+#palette { display: grid; grid-template-columns: repeat(16, 34px); border: solid var(--line); border-width: 1px 0 0 1px; }
+#palette button { height: 34px; padding: 0; border: solid var(--line); border-width: 0 1px 1px 0; }
+#palette button:hover { box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px var(--accent); }
+#palette button[aria-checked="true"] { position: relative; box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--accent); }
+
+#navigation { right: 16px; width: 178px; padding: 8px; }
+#overview { display: block; width: 160px; height: 160px; margin-bottom: 8px; border: 1px solid var(--line); cursor: pointer; touch-action: none; }
+#navigation div { display: flex; gap: 4px; }
+#navigation button { height: 32px; min-width: 34px; padding: 0; }
+#navigation #zoom-all { flex: 1; padding: 0 6px; white-space: nowrap; }
+
 #history, #heat { display: none; }
-#history-position { width: min(420px, 60vw); accent-color: #00d3dd; }
+#history-position { width: min(420px, 60vw); accent-color: var(--accent); }
 #history-time { min-width: 150px; text-align: center; font-variant-numeric: tabular-nums; }
 .playback #history, .heatmap #heat { display: flex; }
 :is(.playback, .heatmap) :is(#painting, header button) { display: none; }
 :is(.playback, .heatmap) #viewport { cursor: grab; }
 #heat-keys { display: grid; grid-template-columns: 14px 220px; gap: 2px 8px; margin-top: 4px; }
-#heat-never, #heat-scale { height: 12px; border-radius: 2px; }
-#heat-never { background: #fff; }
+#heat-never, #heat-scale { height: 12px; }
+#heat-never { background: #fff; border: 1px solid var(--line); }
 #heat-ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
-#captcha { color: inherit; background: #1c1f24; border: 1px solid #3b414b; border-radius: 8px; text-align: center; }
-#captcha::backdrop { background: #0008; }
+
+#captcha { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 2px; text-align: center; }
+#captcha::backdrop { background: #231a3d80; }
 #captcha p { max-width: 300px; margin: 0 0 12px; }
 #captcha-widget { min-width: 300px; min-height: 65px; margin-bottom: 12px; }
-/* On a phone the buttons go below the title. */
-@media (max-width: 600px) { #position:empty { flex-basis: 100%; } }
+
+/* Next to the colours there is no room for the overview, so only its buttons stay, above them. */
+@media (max-width: 1000px) {
+  #overview { display: none; }
+  #navigation { width: auto; right: 8px; bottom: 120px; padding: 4px; }
+}
+@media (max-width: 620px) {
+  strong, #position { display: none; }
+  #status { margin-right: auto; }
+  footer { bottom: 8px; }
+  #palette { grid-template-columns: repeat(8, minmax(0, 40px)); justify-content: center; }
+  #palette button { height: 36px; }
+  #navigation { bottom: 142px; }
+}

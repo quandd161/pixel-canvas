@@ -37,7 +37,7 @@ async function askForCaptcha(siteKey) {
   captchaWidget = turnstile.render('#captcha-widget', {
     sitekey: siteKey,
     language: 'vi',
-    theme: 'dark',
+    theme: 'light',
     callback: exchangeCaptcha,
     'error-callback': () => { $('captcha-text').textContent = 'Chưa kiểm tra được, đang thử lại…'; },
   });

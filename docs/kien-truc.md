@@ -287,6 +287,7 @@ Nên bắt đầu với ba file `CanvasWebSocketHandler`, `CanvasReplica` và `P
 | CAPTCHA và giấy phép | [`captcha/CaptchaVerifier.java`](../src/main/java/dev/pixelcanvas/captcha/CaptchaVerifier.java), [`captcha/HumanPass.java`](../src/main/java/dev/pixelcanvas/captcha/HumanPass.java) |
 | Xem lại lịch sử | [`canvas/History.java`](../src/main/java/dev/pixelcanvas/canvas/History.java) |
 | Trình duyệt: kết nối, tô, gửi lại | [`resources/static/app.js`](../src/main/resources/static/app.js) |
+| Trình duyệt: vạch kẻ, thước, bản đồ thu nhỏ | [`resources/static/grid.js`](../src/main/resources/static/grid.js) |
 | Mọi thông số chỉnh được | [`resources/application.yml`](../src/main/resources/application.yml) |
 | Cache, chia tải, HTTPS | [`nginx.conf`](../nginx.conf) |
 | Các cách triển khai | [`compose.yml`](../compose.yml), [`compose.ha.yml`](../compose.ha.yml), [`compose.machine.yml`](../compose.machine.yml) |

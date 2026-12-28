@@ -11,6 +11,10 @@ function toPixel(hex) {
   return (255 << 24 | b << 16 | g << 8 | r) >>> 0;
 }
 const RGBA = PALETTE.map(toPixel);
+const COLOR_NAMES = [
+  'Trắng', 'Xám nhạt', 'Xám', 'Đen', 'Hồng', 'Đỏ', 'Cam', 'Nâu',
+  'Vàng', 'Xanh lá mạ', 'Xanh lá', 'Xanh ngọc', 'Xanh dương', 'Xanh đậm', 'Tím nhạt', 'Tím',
+];
 
 const $ = (id) => document.getElementById(id);
 const viewport = $('viewport');
@@ -52,6 +56,7 @@ function scheduleDraw() {
     dirty = false;
     // See history.js and heatmap.js. Both replace the picture while they are open.
     ctx.putImageData((playback ?? heatmap ?? { image }).image.data, 0, 0);
+    updateOverview(); // see grid.js
   });
 }
 
@@ -75,16 +80,22 @@ async function loadSnapshot(forSocket) {
     image.pixels[i] = RGBA[i % 2 === 0 ? packed[i >> 1] >> 4 : packed[i >> 1] & 15];
   }
   scheduleDraw();
+  if (!localStorage.getItem('view')) showPainted();
   // The snapshot may come from a cache and miss the last seconds. The first frame repeats those, so
   // nothing is lost. It may also be newer than some of these frames. That corrects itself: whatever
   // is newer in the snapshot also arrives in a later frame.
   const missed = pending;
   pending = null;
   missed.forEach(applyFrame);
-  $('status').textContent = 'Đã kết nối';
+  setStatus('Đã kết nối', true);
 }
 
 // ---- Connection ----
+
+function setStatus(text, connected) {
+  $('status').textContent = text;
+  $('status').classList.toggle('connected', connected);
+}
 
 function userId() {
   let id = localStorage.getItem('uid');
@@ -122,7 +133,7 @@ function connect() {
 function reconnect(ws, status) {
   if (socket !== ws) return;
   socket = null;
-  $('status').textContent = status;
+  setStatus(status, false);
   // Random delay, so that a server restart does not bring every client back at the same moment.
   setTimeout(connect, Math.random() * Math.min(30000, 1000 * 2 ** retries++));
 }
@@ -151,7 +162,7 @@ function onHello(ws, hello) {
   if (width !== hello.width || height !== hello.height) {
     width = canvas.width = hello.width;
     height = canvas.height = hello.height;
-    fitToScreen();
+    showStart();
   }
   loadSnapshot(ws).then(() => { retries = 0; }, (error) => {
     console.error(error);
@@ -233,9 +244,12 @@ function startCooldown(ms, why = '') {
   clearInterval(cooldownTimer);
   const tick = () => {
     const left = readyAt - Date.now();
+    $('painting').style.setProperty('--waiting', Math.max(0, Math.min(1, left / cooldownMs)) || 0);
     $('hint').textContent = left > 0 ? `${why}Ô tiếp theo sau ${Math.ceil(left / 1000)} giây`
       : unconfirmed ? 'Đang ghi ô vừa tô…' : 'Sẵn sàng tô';
-    if (left <= 0) clearInterval(cooldownTimer);
+    if (left > 0) return;
+    clearInterval(cooldownTimer);
+    scheduleGrid(); // the pixel under the mouse can be painted again
   };
   cooldownTimer = setInterval(tick, 200);
   tick();
@@ -243,20 +257,76 @@ function startCooldown(ms, why = '') {
 
 // ---- Pan and zoom ----
 
+const MIN_SCALE = 0.2;
+const MAX_SCALE = 64;
+const START_SCALE = 24; // large enough to see single pixels and to hit them
 const view = { x: 0, y: 0, scale: 1 };
 
 function render() {
   canvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  center = lookingAt();
+  scheduleGrid(); // see grid.js
 }
 
-function fitToScreen() {
-  view.scale = Math.min(innerWidth / width, innerHeight / height) * 0.95;
-  view.x = (innerWidth - width * view.scale) / 2;
-  view.y = (innerHeight - height * view.scale) / 2;
+// The part of the window that shows the canvas, between the rulers and the colours.
+function visibleArea() {
+  const bottom = innerHeight - 110;
+  return { width: innerWidth - RULER_LEFT, height: bottom - RULER_TOP,
+    centerX: (RULER_LEFT + innerWidth) / 2, centerY: (RULER_TOP + bottom) / 2 };
+}
+
+function lookAt(x, y, scale) {
+  const { centerX, centerY } = visibleArea();
+  view.scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+  view.x = centerX - x * view.scale;
+  view.y = centerY - y * view.scale;
   render();
 }
 
+function lookingAt() {
+  const { centerX, centerY } = visibleArea();
+  return { x: (centerX - view.x) / view.scale, y: (centerY - view.y) / view.scale, scale: view.scale };
+}
+
+// Where the user was last time, or the middle.
+function showStart() {
+  const { x, y, scale } = JSON.parse(localStorage.getItem('view')) ?? { x: width / 2, y: height / 2, scale: START_SCALE };
+  lookAt(Math.min(width, Math.max(0, x)), Math.min(height, Math.max(0, y)), scale);
+}
+
+// For somebody who is here for the first time: a canvas that is still nearly empty should not look all empty.
+function showPainted() {
+  let nearest = null;
+  let distance = Infinity;
+  image.pixels.forEach((pixel, i) => {
+    if (pixel === RGBA[0]) return;
+    const d = Math.hypot(i % width - width / 2, Math.floor(i / width) - height / 2);
+    if (d < distance) [nearest, distance] = [i, d];
+  });
+  if (nearest !== null) lookAt(nearest % width, Math.floor(nearest / width), START_SCALE);
+}
+
+function showAll() {
+  const area = visibleArea();
+  lookAt(width / 2, height / 2, Math.min(area.width / width, area.height / height) * 0.96);
+}
+
+// Keeps this point of the window in place.
+function zoom(factor, atX, atY) {
+  const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+  view.x = atX - (atX - view.x) * (scale / view.scale);
+  view.y = atY - (atY - view.y) * (scale / view.scale);
+  view.scale = scale;
+  render();
+}
+
+function zoomCenter(factor) {
+  const { centerX, centerY } = visibleArea();
+  zoom(factor, centerX, centerY);
+}
+
 function pixelAt(event) {
+  if (event.clientX < RULER_LEFT || event.clientY < RULER_TOP) return null; // on a ruler
   const x = Math.floor((event.clientX - view.x) / view.scale);
   const y = Math.floor((event.clientY - view.y) / view.scale);
   return x >= 0 && x < width && y >= 0 && y < height ? { x, y } : null;
@@ -264,13 +334,18 @@ function pixelAt(event) {
 
 viewport.addEventListener('wheel', (event) => {
   event.preventDefault();
-  const scale = Math.min(40, Math.max(0.2, view.scale * Math.exp(-event.deltaY * 0.0015)));
-  // Keep the point under the cursor in place.
-  view.x = event.clientX - (event.clientX - view.x) * (scale / view.scale);
-  view.y = event.clientY - (event.clientY - view.y) * (scale / view.scale);
-  view.scale = scale;
-  render();
+  zoom(Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY);
 }, { passive: false });
+$('zoom-in').onclick = () => zoomCenter(1.6);
+$('zoom-out').onclick = () => zoomCenter(1 / 1.6);
+$('zoom-all').onclick = showAll;
+let center = null; // stays in the middle while the window changes its size
+addEventListener('resize', () => {
+  if (width) lookAt(center.x, center.y, center.scale);
+});
+addEventListener('pagehide', () => {
+  if (width) localStorage.setItem('view', JSON.stringify(lookingAt()));
+});
 
 let drag = null;
 viewport.addEventListener('pointerdown', (event) => {
@@ -279,6 +354,8 @@ viewport.addEventListener('pointerdown', (event) => {
 });
 viewport.addEventListener('pointermove', (event) => {
   const pixel = pixelAt(event);
+  if (event.pointerType === 'mouse') hovered = pixel;
+  scheduleGrid();
   $('position').textContent = !pixel ? '' : `${pixel.x}, ${pixel.y}`
     + (heatmap ? `: khối này được tô ${countFormat.format(heatAt(pixel))} lần` : '');
   if (!drag) return;
@@ -295,8 +372,14 @@ viewport.addEventListener('pointerup', (event) => {
   const pixel = pixelAt(event);
   if (drag && !drag.moved && pixel && !playback && !heatmap) paint(pixel.x, pixel.y);
   drag = null;
+  scheduleGrid();
 });
 viewport.addEventListener('pointercancel', () => { drag = null; });
+viewport.addEventListener('pointerleave', () => {
+  hovered = null;
+  $('position').textContent = '';
+  scheduleGrid();
+});
 
 // ---- Start ----
 
@@ -305,7 +388,8 @@ PALETTE.forEach((hex, index) => {
   button.type = 'button';
   button.style.background = hex;
   button.setAttribute('role', 'radio');
-  button.setAttribute('aria-label', `Màu ${index} (${hex})`);
+  button.title = COLOR_NAMES[index];
+  button.setAttribute('aria-label', COLOR_NAMES[index]);
   button.setAttribute('aria-checked', index === color);
   button.onclick = () => {
     $('palette').children[color].setAttribute('aria-checked', false);

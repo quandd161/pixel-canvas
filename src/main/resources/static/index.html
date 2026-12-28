@@ -4,21 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pixel Canvas</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-.5 -.5 5 5'%3E%3Cpath fill='%23fff' d='M-.5-.5h5v5h-5z'/%3E%3Cpath fill='%234a268c' d='M0 0h3v1H0zM0 1h1v3H0zM3 1h1v1H3zM1 2h2v1H1z'/%3E%3Cpath fill='%23e59500' d='M1 1h2v1H1z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main id="viewport"><canvas id="canvas"></canvas></main>
+<main id="viewport"><canvas id="canvas"></canvas><canvas id="grid"></canvas></main>
 <header>
+  <svg id="logo" viewBox="0 0 4 4" aria-hidden="true"><path fill="#4a268c" d="M0 0h3v1H0zM0 1h1v3H0zM3 1h1v1H3zM1 2h2v1H1z"/><path fill="#e59500" d="M1 1h2v1H1z"/></svg>
   <strong>Pixel Canvas</strong>
   <span id="status" role="status">Đang kết nối…</span>
   <span id="position"></span>
   <button id="history-open" type="button">Xem lại</button>
   <button id="heat-open" type="button">Heatmap</button>
 </header>
+<aside id="navigation">
+  <canvas id="overview" width="320" height="320" aria-hidden="true"></canvas>
+  <div>
+    <button id="zoom-out" type="button" aria-label="Thu nhỏ" title="Thu nhỏ">−</button>
+    <button id="zoom-all" type="button">Toàn cảnh</button>
+    <button id="zoom-in" type="button" aria-label="Phóng to" title="Phóng to">+</button>
+  </div>
+</aside>
 <footer id="painting">
-  <div id="palette" role="radiogroup" aria-label="Màu"></div>
   <span id="hint">Bấm để tô, kéo để di chuyển, lăn chuột để phóng to</span>
+  <div id="palette" role="radiogroup" aria-label="Màu"></div>
 </footer>
 <footer id="history">
   <button id="history-play" type="button">Phát</button>
@@ -45,6 +54,7 @@
   <button id="captcha-cancel" type="button">Bỏ qua</button>
 </dialog>
 <script src="app.js"></script>
+<script src="grid.js"></script>
 <script src="history.js"></script>
 <script src="heatmap.js"></script>
 <script src="captcha.js"></script>
