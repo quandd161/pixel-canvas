@@ -50,6 +50,7 @@ canvas:
   cooldown: 5s
   snapshot-max-age: 1s
   replay: 10s
+  resend: 30s # then the client tells the user that the pixel was not painted
   checkpoint-interval: 5s
   startup-timeout: 2m
   history-chunk-size: 100000

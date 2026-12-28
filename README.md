@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 9 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 10 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -87,7 +87,8 @@ Trình duyệt ──> nginx ────┤           ├
   - `canvas_place_seconds`: từ lúc node nhận lệnh tô đến lúc có kết quả, theo từng loại kết quả.
   - `canvas_log_delay_seconds`: từ lúc tô, trên bất kỳ node nào, đến lúc node này đọc được ô đó.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
-- **Client tự nhận ra kết nối đã chết:** khi không ai vẽ, node gửi một frame rỗng mỗi 4 giây (`canvas.heartbeat`). Client không nhận được gì trong 12 giây thì kết nối lại. Trình duyệt không tự biết, vì một proxy bị treo không đóng kết nối.
+- **Mỗi ô được xác nhận, và chỉ được tô một lần:** trình duyệt đặt cho mỗi ô một mã ngẫu nhiên, và server trả lời `placed` khi Kafka đã ghi. Chưa có trả lời thì trình duyệt gửi lại ô đó với cùng mã. Mã nằm trong log cùng với ô, nên node nào cũng biết ô đã được ghi hay chưa, kể cả node vừa khởi động. Tô lại lần nữa sẽ đè lên màu người khác vừa vẽ.
+- **Client tự nhận ra kết nối đã chết:** khi không ai vẽ, node gửi một frame rỗng mỗi 4 giây (`canvas.heartbeat`). Client không nhận được gì trong 12 giây thì kết nối lại. Khi đang chờ xác nhận một ô, client gửi một tin rỗng mỗi giây, để biết sớm hơn. Trình duyệt không tự biết, vì một proxy bị treo không đóng kết nối.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
 Cấu hình nằm ở `src/main/resources/application.yml`, metric ở `/actuator/prometheus` (tiền tố `canvas_`), cảnh báo ở `monitoring/alerts.yml`, cách gửi cảnh báo ở cuối `compose.yml`.
@@ -130,7 +131,7 @@ CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false \
 loadtest/failover.sh kafka-2 kill       # hoặc pause: treo thay vì chết
 ```
 
-Script cho 100 người tô, làm hỏng một dịch vụ, rồi so số ô đã gửi với số ô trong log. Script báo lỗi nếu có ô bị mất (trừ những ô gửi đi khi kết nối của người tô đang đứt), hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
+Script cho 100 người tô, làm hỏng một dịch vụ, rồi đọc log để so với những ô đã được xác nhận. Script báo lỗi nếu có ô bị mất, bị ghi hai lần hoặc không có câu trả lời, hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
 
 ## CI
 
@@ -145,9 +146,9 @@ CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đ
 ## Giới hạn đã biết
 
 - Chưa đo mức 10.000 kết nối.
-- Tô ô là at-most-once: ô đang trên đường tới một node hoặc nginx vừa chết sẽ mất, và người tô chỉ thấy "Mất kết nối". Khi nginx bị treo thì có thể mất vài ô mỗi người, vì phải vài giây sau client mới biết.
-- Có khi người tô nhận báo lỗi nhưng ô vẫn xuất hiện: Kafka đã ghi nhưng câu trả lời bị mất hoặc đến quá muộn. Dễ gặp nhất khi một broker vừa chết.
-- Log chỉ có thêm chứ không bớt. Đo được khoảng 12 byte mỗi ô khi ghi theo lô lớn; ghi lẻ thì tốn hơn.
+- Trình duyệt gửi lại một ô tối đa 30 giây (`canvas.resend`), rồi báo cho người tô. Tải lại trang trong lúc đó thì ô đang chờ bị bỏ, và có thể đã được ghi hoặc chưa.
+- Một ô vẫn có thể bị ghi hai lần nếu bản gửi lại tới một node khác khi bản đầu còn đang trên đường vào Kafka. Cooldown che gần hết khoảng này, và chưa lần thử nào gặp.
+- Log chỉ có thêm chứ không bớt. Ở 500 ô/giây đo được khoảng 42 byte mỗi ô, trong đó 8 byte là mã của ô. Ghi theo lô lớn thì chỉ khoảng 20 byte (tính ra: 12 byte đo được trước khi có mã, cộng 8).
 - Xóa topic Kafka thì phải khởi động lại mọi node.
 - Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
 - Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
@@ -403,6 +404,27 @@ Cả 100 người đều tự kết nối lại. Riêng việc chuyển địa c
 Người đang vẽ thì nhận ra sớm hơn: ô tiếp theo họ gửi sẽ tới nginx mới, nginx này không biết kết nối đó nên từ chối ngay.
 
 Mất nginx dự phòng thì không ai nhận ra, nhưng lần hỏng sau sẽ làm sập cả trang. Vì vậy cảnh báo `NginxDown` gửi thư sau khoảng 1 phút.
+
+## Giai đoạn 10: xác nhận từng ô (xong)
+
+Trước đó server chỉ trả lời khi từ chối, nên ô nằm trên một kết nối vừa chết bị mất mà người tô không biết. Khi Redis hoặc Kafka có sự cố, người tô phải tự tô lại.
+
+100 người tô, tổng cộng 50 ô/giây, mỗi tình huống đo một lần:
+
+| Sự cố | Ô đã gửi | Được xác nhận | Có trong log | Bị ghi hai lần | Gián đoạn |
+|:--|---:|---:|---:|---:|---:|
+| nginx đang phục vụ bị treo | 1165 | 1165 | 1165 | 0 | 3,9 giây |
+| Giết một node | 1231 | 1231 | 1231 | 0 | 1,0 giây |
+| Giết Redis primary | 814 | 814 | 814 | 0 | 8,3 giây |
+| Giết một broker Kafka | 1180 | 1180 | 1180 | 0 | 3,4 giây |
+| Broker Kafka giữ log bị treo | 1054 | 1054 | 1054 | 0 | 8,0 giây |
+
+- Ở giai đoạn 9, treo nginx làm mất 170-190 ô. Lần này 100 ô phải gửi lại. Phần lớn trong số đó đã nằm trong log và chỉ mất câu trả lời: không có mã thì chúng đã bị tô hai lần.
+- Khi Redis chết, trước đây khoảng 400 ô bị từ chối. Giờ chúng chỉ đến muộn.
+- **Chờ xác nhận suýt làm hệ thống phục hồi chậm hơn.** Ở lần thử đầu, treo nginx gây gián đoạn 13,5 giây thay vì 4,4. Hệ điều hành vẫn nhận dữ liệu hộ một nginx bị treo, và client đang chờ thì không gửi gì thêm, nên không ai phát hiện kết nối đã chết. Vì vậy client gửi thêm tin rỗng mỗi giây trong lúc chờ.
+- **Không chậm đi:** ở 1000 kết nối và 500 ô/giây trên cụm thường, p99 là 121 và 125 ms (đo hai lần), so với 131-132 ms ở giai đoạn 7.
+
+Thử bằng Chrome: treo nginx rồi tô ngay một ô. Trình duyệt nối lại sau 2,9 giây, tự gửi lại ô đó, và người khác thấy nó.
 
 ## Có thể làm tiếp
 

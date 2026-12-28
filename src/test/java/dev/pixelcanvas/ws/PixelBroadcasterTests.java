@@ -146,7 +146,7 @@ class PixelBroadcasterTests {
 
 	private PixelBroadcaster broadcaster(Duration replay, Duration heartbeat) {
 		return new PixelBroadcaster(
-				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, 1,
+				new CanvasProperties("test", 1024, 1024, Duration.ZERO, Duration.ZERO, replay, Duration.ZERO, Duration.ZERO, 1,
 						heartbeat, QUEUE_FRAMES), meters);
 	}
 

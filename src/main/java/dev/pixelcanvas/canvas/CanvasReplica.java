@@ -1,5 +1,6 @@
 package dev.pixelcanvas.canvas;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +69,8 @@ public class CanvasReplica implements SmartLifecycle {
 
 	private volatile long savedOffset;
 
+	private final RecentIds recentIds;
+
 	/** From painting a pixel, on any node, until this node has it. The clocks of the nodes must agree. */
 	private final Timer delay;
 
@@ -78,6 +81,7 @@ public class CanvasReplica implements SmartLifecycle {
 		this.listener = listener;
 		this.properties = properties;
 		this.partition = new TopicPartition(properties.topic(), 0);
+		this.recentIds = new RecentIds(properties.rememberIds());
 		this.delay = Timer.builder("canvas.log.delay")
 			.publishPercentileHistogram()
 			.maximumExpectedValue(Duration.ofSeconds(10))
@@ -87,6 +91,11 @@ public class CanvasReplica implements SmartLifecycle {
 	/** The packed canvas: 4 bits per pixel, the even position in the high half of each byte. */
 	public synchronized byte[] snapshot() {
 		return pixels.clone();
+	}
+
+	/** Whether the log has a pixel with this id, as far as this node has read it. */
+	public boolean hasRecent(long id) {
+		return recentIds.contains(id);
 	}
 
 	synchronized int[] heat() {
@@ -101,16 +110,18 @@ public class CanvasReplica implements SmartLifecycle {
 	@Override
 	public void start() {
 		long started = System.nanoTime();
-		// Read at least the replay period again, even if the checkpoint is newer: the first clients
-		// of this node need those pixels too.
-		long replayFrom = System.currentTimeMillis() - properties.replay().toMillis();
+		// Read the last while again, even if the checkpoint is newer: the first clients of this node need
+		// the pixels of the replay period, and may ask about older ones that they got no answer for.
+		long now = System.currentTimeMillis();
+		long replayFrom = now - properties.replay().toMillis();
+		long rereadFrom = Math.min(replayFrom, now - properties.rememberIds().toMillis());
 		Checkpoint checkpoint = loadCheckpoint();
 		long end;
 		long from;
 		try (Consumer<byte[], byte[]> consumer = consumers.createConsumer()) {
 			end = consumer.endOffsets(Set.of(partition), KAFKA_TIMEOUT).get(partition);
 			long begin = consumer.beginningOffsets(Set.of(partition), KAFKA_TIMEOUT).get(partition);
-			OffsetAndTimestamp recent = consumer.offsetsForTimes(Map.of(partition, replayFrom), KAFKA_TIMEOUT)
+			OffsetAndTimestamp recent = consumer.offsetsForTimes(Map.of(partition, rereadFrom), KAFKA_TIMEOUT)
 				.get(partition);
 			if (checkpoint.nextOffset() > end) {
 				log.warn("The checkpoint is ahead of the log, so the log is a new one. Starting from its beginning.");
@@ -161,6 +172,9 @@ public class CanvasReplica implements SmartLifecycle {
 				if (record.offset() >= countFrom) {
 					heat[properties.heatBlockOf(pixel.index())]++;
 				}
+			}
+			if (record.key() != null) {
+				recentIds.add(ByteBuffer.wrap(record.key()).getLong(), record.timestamp(), System.currentTimeMillis());
 			}
 			nextOffset = record.offset() + 1;
 			notifyAll();

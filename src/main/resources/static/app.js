@@ -26,6 +26,9 @@ let cooldownMs = 0;
 let readyAt = 0;
 let lastMessageAt = 0;
 let maxSilenceMs = 12000; // until the server says how often it sends something
+let resendMs = 0;
+let unconfirmed = null; // the pixel that the server has not answered yet
+let resendTimer = 0;
 
 // ---- Canvas state ----
 
@@ -108,6 +111,7 @@ function connect() {
     }
     const message = JSON.parse(event.data);
     if (message.type === 'hello') onHello(ws, message);
+    else if (message.type === 'placed') onPlaced(message);
     else if (message.type === 'rejected') onRejected(message);
   };
   ws.onclose = (event) => reconnect(ws, event.code === 1008 // refused by the server
@@ -126,7 +130,13 @@ function reconnect(ws, status) {
 // wait for its answer, so do not wait for onclose.
 setInterval(() => {
   const ws = socket;
-  if (!ws || Date.now() - lastMessageAt < maxSilenceMs) return;
+  if (!ws) return;
+  if (Date.now() - lastMessageAt < maxSilenceMs) {
+    // No answer to a pixel yet. If another proxy has taken over, it does not know this connection, and
+    // sending anything makes it say so. That is much faster than waiting for the silence.
+    if (unconfirmed && ws.readyState === WebSocket.OPEN && Date.now() - unconfirmed.sentAt > 900) ws.send('');
+    return;
+  }
   ws.close();
   reconnect(ws, 'Mất kết nối, đang thử lại…');
 }, 1000);
@@ -134,6 +144,7 @@ setInterval(() => {
 function onHello(ws, hello) {
   cooldownMs = hello.cooldownMs;
   maxSilenceMs = 3 * hello.heartbeatMs;
+  resendMs = hello.resendMs;
   pending = [];
   if (width !== hello.width || height !== hello.height) {
     width = canvas.width = hello.width;
@@ -144,17 +155,55 @@ function onHello(ws, hello) {
     console.error(error);
     ws.close();
   });
+  if (unconfirmed) { // the connection broke before the answer came
+    unconfirmed.repeated = true;
+    sendUnconfirmed();
+  }
 }
 
 // ---- Painting ----
 
 function paint(x, y) {
-  if (!socket || socket.readyState !== WebSocket.OPEN || pending || Date.now() < readyAt) return;
-  socket.send(JSON.stringify({ x, y, color }));
+  if (!socket || socket.readyState !== WebSocket.OPEN || pending || unconfirmed || Date.now() < readyAt) return;
+  // The server paints an id only once, however often it arrives. So sending it again does no harm.
+  const id = 1 + Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+  unconfirmed = { id, x, y, color, until: Date.now() + resendMs, repeated: false };
+  sendUnconfirmed();
   startCooldown(cooldownMs);
 }
 
-function onRejected({ reason, retryMs }) {
+function sendUnconfirmed() {
+  clearTimeout(resendTimer);
+  if (!unconfirmed) return;
+  if (Date.now() > unconfirmed.until) {
+    unconfirmed = null;
+    startCooldown(0);
+    $('hint').textContent = 'Không tô được, hãy thử lại';
+  } else if (socket?.readyState === WebSocket.OPEN) { // otherwise onHello sends it
+    unconfirmed.sentAt = Date.now();
+    const { id, x, y, color } = unconfirmed;
+    socket.send(JSON.stringify({ id, x, y, color }));
+  }
+}
+
+function onPlaced({ id }) {
+  if (unconfirmed?.id !== id) return;
+  // A repeated pixel may have been painted only now, and with it the cooldown began only now.
+  const left = unconfirmed.repeated ? cooldownMs : Math.max(0, readyAt - Date.now());
+  unconfirmed = null;
+  startCooldown(left);
+}
+
+function onRejected({ id, reason, retryMs }) {
+  if (id !== null && unconfirmed?.id !== id) return;
+  // A repeated pixel can run into the cooldown that its own first attempt started.
+  if (id !== null && (reason === 'unavailable' || (unconfirmed.repeated && reason !== 'invalid'))) {
+    unconfirmed.repeated = true;
+    clearTimeout(resendTimer);
+    resendTimer = setTimeout(sendUnconfirmed, Math.max(1000, retryMs) + Math.random() * 1000);
+    return;
+  }
+  unconfirmed = null;
   startCooldown(retryMs, reason === 'address-limit' ? 'Mạng của bạn đang tô quá nhanh. ' : '');
   if (retryMs === 0) $('hint').textContent = 'Không tô được, hãy thử lại';
 }
@@ -165,7 +214,8 @@ function startCooldown(ms, why = '') {
   clearInterval(cooldownTimer);
   const tick = () => {
     const left = readyAt - Date.now();
-    $('hint').textContent = left > 0 ? `${why}Ô tiếp theo sau ${Math.ceil(left / 1000)} giây` : 'Sẵn sàng tô';
+    $('hint').textContent = left > 0 ? `${why}Ô tiếp theo sau ${Math.ceil(left / 1000)} giây`
+      : unconfirmed ? 'Đang ghi ô vừa tô…' : 'Sẵn sàng tô';
     if (left <= 0) clearInterval(cooldownTimer);
   };
   cooldownTimer = setInterval(tick, 200);

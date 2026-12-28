@@ -69,6 +69,11 @@ class TestClient extends AbstractWebSocketHandler implements AutoCloseable {
 		send("{\"x\":%d,\"y\":%d,\"color\":%d}".formatted(x, y, color));
 	}
 
+	/** With an id, the server also confirms the pixel. */
+	void place(int x, int y, int color, long id) throws Exception {
+		send("{\"id\":%d,\"x\":%d,\"y\":%d,\"color\":%d}".formatted(id, x, y, color));
+	}
+
 	/** The next JSON message. */
 	JsonNode next() throws Exception {
 		String text = messages.poll(10, TimeUnit.SECONDS);

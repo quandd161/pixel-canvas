@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import dev.pixelcanvas.canvas.CanvasProperties;
+import dev.pixelcanvas.canvas.CanvasReplica;
 import dev.pixelcanvas.canvas.PixelEvent;
 import dev.pixelcanvas.canvas.PixelPublisher;
 import dev.pixelcanvas.limit.ClientAddress;
@@ -14,6 +15,7 @@ import dev.pixelcanvas.limit.MessageBudget;
 import dev.pixelcanvas.limit.PaintLimiter;
 import dev.pixelcanvas.ws.Messages.Hello;
 import dev.pixelcanvas.ws.Messages.Place;
+import dev.pixelcanvas.ws.Messages.Placed;
 import dev.pixelcanvas.ws.Messages.Rejected;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -55,6 +57,8 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final PixelPublisher publisher;
 
+	private final CanvasReplica replica;
+
 	private final PixelBroadcaster broadcaster;
 
 	private final JsonMapper json;
@@ -62,11 +66,12 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 	private final MeterRegistry meters;
 
 	CanvasWebSocketHandler(CanvasProperties properties, ConnectionLimiter connections, PaintLimiter limiter, PixelPublisher publisher,
-			PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
+			CanvasReplica replica, PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
 		this.properties = properties;
 		this.connections = connections;
 		this.limiter = limiter;
 		this.publisher = publisher;
+		this.replica = replica;
 		this.broadcaster = broadcaster;
 		this.json = json;
 		this.meters = meters;
@@ -89,7 +94,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		session.getAttributes().put(BUDGET, new MessageBudget());
 		session.getAttributes().put(USER, userId);
 		Hello hello = new Hello(properties.width(), properties.height(), properties.cooldown().toMillis(),
-				properties.heartbeat().toMillis());
+				properties.heartbeat().toMillis(), properties.resend().toMillis());
 		session.getAttributes().put(CLIENT, broadcaster.add(session, message(hello)));
 	}
 
@@ -105,18 +110,26 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 			client.closeInOrder(CloseStatus.POLICY_VIOLATION.withReason("too many messages"));
 			return;
 		}
+		if (message.getPayloadLength() == 0) { // a waiting client finds out whether its connection still works
+			return;
+		}
 		long startedAt = System.nanoTime();
 		Place place;
 		try {
 			place = json.readValue(message.getPayload(), Place.class);
 		}
 		catch (JacksonException ex) {
-			reject(client, "invalid", 0, startedAt);
+			reject(client, null, "invalid", 0, startedAt);
 			return;
 		}
 		if (place == null || place.x() < 0 || place.x() >= properties.width() || place.y() < 0
 				|| place.y() >= properties.height() || place.color() < 0 || place.color() >= COLORS) {
-			reject(client, "invalid", 0, startedAt);
+			reject(client, place == null ? null : place.id(), "invalid", 0, startedAt);
+			return;
+		}
+		Long id = place.id();
+		if (id != null && replica.hasRecent(id)) { // only the answer to it got lost
+			confirm(client, id, "repeated", startedAt);
 			return;
 		}
 
@@ -125,14 +138,14 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		try {
 			PaintLimiter.Decision decision = limiter.tryPaint(userId, address);
 			switch (decision.outcome()) {
-				case USER_COOLDOWN -> reject(client, "cooldown", decision.retryMs(), startedAt);
-				case ADDRESS_LIMIT -> reject(client, "address-limit", decision.retryMs(), startedAt);
+				case USER_COOLDOWN -> reject(client, id, "cooldown", decision.retryMs(), startedAt);
+				case ADDRESS_LIMIT -> reject(client, id, "address-limit", decision.retryMs(), startedAt);
 				case ALLOWED -> {
-					if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()))) {
-						recordPlace("placed", startedAt);
+					if (publisher.publish(new PixelEvent(properties.indexOf(place.x(), place.y()), place.color()), id)) {
+						confirm(client, id, "placed", startedAt);
 					}
 					else {
-						reject(client, "unavailable", 0, startedAt);
+						reject(client, id, "unavailable", 0, startedAt);
 						limiter.refund(userId, address);
 					}
 				}
@@ -140,7 +153,7 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 		catch (DataAccessException ex) {
 			log.debug("Redis failed while placing a pixel: {}", ex.toString());
-			reject(client, "unavailable", 0, startedAt);
+			reject(client, id, "unavailable", 0, startedAt);
 		}
 	}
 
@@ -153,9 +166,16 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 	}
 
-	private void reject(CanvasClient client, String reason, long retryMs, long startedAt) {
+	private void confirm(CanvasClient client, Long id, String result, long startedAt) {
+		recordPlace(result, startedAt);
+		if (id != null) {
+			broadcaster.send(client, message(new Placed(id)));
+		}
+	}
+
+	private void reject(CanvasClient client, Long id, String reason, long retryMs, long startedAt) {
 		recordPlace(reason, startedAt);
-		broadcaster.send(client, message(new Rejected(reason, retryMs)));
+		broadcaster.send(client, message(new Rejected(id, reason, retryMs)));
 	}
 
 	private TextMessage message(Object payload) {

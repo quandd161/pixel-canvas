@@ -28,8 +28,10 @@ const rejected = new Counter('pixels_rejected');
 const silence = new Trend('silence_ms');
 const reconnectTime = new Trend('reconnect_ms');
 const unexpectedCloses = new Counter('unexpected_closes');
-// Painted when the connection was about to break, or already dead without a sign. These may be lost.
-const inDoubt = new Counter('pixels_in_doubt');
+// The server confirms every pixel. Without an answer it is sent again, like the browser does.
+const confirmed = new Counter('pixels_confirmed');
+const repeated = new Counter('pixels_repeated');
+const unanswered = new Counter('pixels_unanswered');
 
 export const options = {
   scenarios: {
@@ -54,13 +56,15 @@ export const options = {
 const startedAt = Date.now();
 const measureFrom = startedAt + RAMP_SEC * 1000;
 const endAt = measureFrom + DURATION_SEC * 1000;
-// With failures, answers can take seconds. Leave time for them, so that every pixel is accounted for.
-const paintUntil = endAt - (RECONNECT ? 5000 : 0);
+// With failures, answers can take many seconds. Leave time for them, so that every pixel is accounted for.
+const paintUntil = endAt - (RECONNECT ? 15000 : 500);
 const paintEveryMs = (CONNECTIONS / PIXELS_PER_SEC) * 1000;
 
 // Pixels painted by this VU that its measuring connection has not seen yet: packed pixel -> time.
 const inFlight = new Map();
 let lastFrameAt = 0;
+let resendMs = 0;
+let cooldownMs = 0;
 
 export default function () {
   const mine = Math.floor(CONNECTIONS / VUS) + (__VU <= CONNECTIONS % VUS ? 1 : 0);
@@ -122,18 +126,39 @@ function open(i, countFrame) {
   let closing = false;
   let closedAt = 0;
   let painter = null;
-  let lastPainted = 0;
-  let paintedAt = []; // on the current connection, the last few seconds
+  let unconfirmed = null;
+  let resendTimer = null;
+  let readyAt = 0;
 
   const paint = () => {
-    if (ws.readyState !== 1 || Date.now() > paintUntil) return; // reconnecting, or done
+    if (ws.readyState !== 1 || unconfirmed || Date.now() < readyAt || Date.now() > paintUntil) return; // busy, or done
     painted.add(1);
     const index = nextPosition();
     const color = Math.floor(Math.random() * COLORS);
-    lastPainted = index << 4 | color;
-    if (i !== 0) inFlight.set(lastPainted, Date.now());
-    paintedAt = [...paintedAt.filter((at) => Date.now() - at < 15000), Date.now()];
-    ws.send(JSON.stringify({ x: index % SIZE, y: Math.floor(index / SIZE), color }));
+    if (i !== 0) inFlight.set(index << 4 | color, Date.now());
+    const pixel = { id: 1 + Math.floor(Math.random() * Number.MAX_SAFE_INTEGER), x: index % SIZE, y: Math.floor(index / SIZE), color };
+    unconfirmed = { pixel, packed: index << 4 | color, until: Date.now() + resendMs, repeated: false, sentAt: Date.now() };
+    ws.send(JSON.stringify(pixel));
+  };
+
+  const refuse = () => {
+    rejected.add(1);
+    inFlight.delete(unconfirmed.packed); // refused, so not lost
+    unconfirmed = null;
+  };
+
+  const repeat = () => {
+    if (resendTimer) clearTimeout(resendTimer);
+    resendTimer = null;
+    if (closing || !unconfirmed) return;
+    unconfirmed.repeated = true;
+    if (Date.now() > unconfirmed.until) {
+      refuse();
+    } else if (ws.readyState === 1) { // otherwise after the next hello
+      repeated.add(1);
+      unconfirmed.sentAt = Date.now();
+      ws.send(JSON.stringify(unconfirmed.pixel));
+    }
   };
 
   const connect = () => {
@@ -151,17 +176,17 @@ function open(i, countFrame) {
       if (closedAt === 0) {
         unexpectedCloses.add(1);
         closedAt = Date.now();
-        // The answer to a pixel can take a while, so also count those from just before the silence.
-        inDoubt.add(paintedAt.filter((at) => at > lastMessageAt - 1000).length);
       }
-      paintedAt = [];
       if (RECONNECT) setTimeout(connect, Math.random() * 1000); // like the browser does
     };
     connection.onclose = onGone;
     if (RECONNECT) {
       // Like the browser: whatever hangs does not close the connection.
       watchdog = setInterval(() => {
-        if (!closing && Date.now() - lastMessageAt < maxSilenceMs) return;
+        if (!closing && Date.now() - lastMessageAt < maxSilenceMs) {
+          if (unconfirmed && connection.readyState === 1 && Date.now() - unconfirmed.sentAt > 900) connection.send('');
+          return;
+        }
         connection.close();
         onGone();
       }, 1000);
@@ -174,12 +199,27 @@ function open(i, countFrame) {
       if (typeof event.data === 'string') {
         const message = JSON.parse(event.data);
         if (message.type === 'rejected') {
-          rejected.add(1);
-          inFlight.delete(lastPainted); // refused, so not lost
+          if (unconfirmed?.pixel.id !== message.id) return;
+          if (message.reason === 'unavailable' || (unconfirmed.repeated && message.reason !== 'invalid')) {
+            unconfirmed.repeated = true;
+            if (resendTimer) clearTimeout(resendTimer);
+            resendTimer = setTimeout(repeat, Math.max(1000, message.retryMs) + Math.random() * 1000);
+          } else {
+            refuse();
+          }
+        }
+        else if (message.type === 'placed') {
+          if (unconfirmed?.pixel.id !== message.id) return;
+          confirmed.add(1);
+          if (unconfirmed.repeated) readyAt = Date.now() + cooldownMs; // it began only now
+          unconfirmed = null;
         }
         else if (message.type === 'hello') {
           checkCooldown(message.cooldownMs);
           maxSilenceMs = 3 * message.heartbeatMs;
+          resendMs = message.resendMs;
+          cooldownMs = message.cooldownMs;
+          repeat();
           if (closedAt) reconnectTime.add(Date.now() - closedAt);
           closedAt = 0;
         }
@@ -202,6 +242,8 @@ function open(i, countFrame) {
   }
   setTimeout(() => {
     closing = true;
+    if (unconfirmed) unanswered.add(1);
+    if (resendTimer) clearTimeout(resendTimer);
     if (painter) clearInterval(painter);
     ws.close();
   }, Math.max(1, endAt - Date.now()));

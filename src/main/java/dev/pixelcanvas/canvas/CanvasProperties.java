@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param snapshotMaxAge how long proxies and browsers may serve the same snapshot
  * @param replay how far back a new client is sent the pixels again, to fill what a cached snapshot
  * misses
+ * @param resend how long a client goes on sending a pixel for which it got no answer
  * @param startupTimeout how long a starting node may take to read the log
  * @param historyChunkSize pixels per chunk of the history
  * @param heartbeat after this long without a pixel, clients are sent an empty frame
@@ -18,7 +19,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties("canvas")
 public record CanvasProperties(String keyPrefix, int width, int height, Duration cooldown, Duration snapshotMaxAge,
-		Duration replay, Duration startupTimeout, int historyChunkSize, Duration heartbeat,
+		Duration replay, Duration resend, Duration startupTimeout, int historyChunkSize, Duration heartbeat,
 		int sendQueueFrames) {
 
 	/** The heatmap counts blocks of this many pixels squared. */
@@ -38,6 +39,11 @@ public record CanvasProperties(String keyPrefix, int width, int height, Duration
 		if (replay.compareTo(snapshotMaxAge.multipliedBy(3)) < 0) {
 			throw new IllegalArgumentException("canvas.replay must be at least 3 times canvas.snapshot-max-age");
 		}
+	}
+
+	/** How long nodes remember the ids of pixels: longer than a client can send one again. */
+	Duration rememberIds() {
+		return resend.multipliedBy(2);
 	}
 
 	public int pixels() {

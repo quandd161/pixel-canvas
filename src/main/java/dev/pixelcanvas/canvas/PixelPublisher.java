@@ -1,5 +1,6 @@
 package dev.pixelcanvas.canvas;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutionException;
 
 import org.slf4j.Logger;
@@ -28,11 +29,14 @@ public class PixelPublisher {
 
 	/**
 	 * Blocks until Kafka has the pixel or gives up, so call it on a virtual thread. After false the
-	 * pixel may still show up in rare cases: when Kafka stored it but its answer got lost.
+	 * pixel may still show up in rare cases: when Kafka stored it but its answer got lost. Then
+	 * {@link CanvasReplica#hasRecent} finds it.
+	 * @param id chosen by the client, or null
 	 */
-	public boolean publish(PixelEvent event) {
+	public boolean publish(PixelEvent event, Long id) {
 		try {
-			kafka.send(topic, event.toBytes()).get();
+			byte[] key = id == null ? null : ByteBuffer.allocate(Long.BYTES).putLong(id).array();
+			kafka.send(topic, key, event.toBytes()).get();
 			failing = false;
 			return true;
 		}
