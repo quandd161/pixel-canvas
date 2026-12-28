@@ -29,6 +29,7 @@ let maxSilenceMs = 12000; // until the server says how often it sends something
 let resendMs = 0;
 let unconfirmed = null; // the pixel that the server has not answered yet
 let resendTimer = 0;
+let captchaSiteKey = null;
 
 // ---- Canvas state ----
 
@@ -145,6 +146,7 @@ function onHello(ws, hello) {
   cooldownMs = hello.cooldownMs;
   maxSilenceMs = 3 * hello.heartbeatMs;
   resendMs = hello.resendMs;
+  captchaSiteKey = hello.captchaSiteKey;
   pending = [];
   if (width !== hello.width || height !== hello.height) {
     width = canvas.width = hello.width;
@@ -176,14 +178,25 @@ function sendUnconfirmed() {
   clearTimeout(resendTimer);
   if (!unconfirmed) return;
   if (Date.now() > unconfirmed.until) {
-    unconfirmed = null;
-    startCooldown(0);
+    forgetUnconfirmed();
     $('hint').textContent = 'Không tô được, hãy thử lại';
   } else if (socket?.readyState === WebSocket.OPEN) { // otherwise onHello sends it
     unconfirmed.sentAt = Date.now();
     const { id, x, y, color } = unconfirmed;
-    socket.send(JSON.stringify({ id, x, y, color }));
+    const pass = localStorage.getItem('pass') ?? undefined; // see captcha.js
+    socket.send(JSON.stringify({ id, x, y, color, pass }));
   }
+}
+
+function forgetUnconfirmed() {
+  unconfirmed = null;
+  startCooldown(0);
+}
+
+function sendAfterCaptcha() {
+  if (!unconfirmed) return;
+  unconfirmed.until = Date.now() + resendMs;
+  sendUnconfirmed();
 }
 
 function onPlaced({ id }) {
@@ -196,6 +209,12 @@ function onPlaced({ id }) {
 
 function onRejected({ id, reason, retryMs }) {
   if (id !== null && unconfirmed?.id !== id) return;
+  if (reason === 'captcha') {
+    unconfirmed.repeated = true;
+    unconfirmed.until = unconfirmed.sentAt = Infinity; // takes as long as the user needs
+    askForCaptcha(captchaSiteKey);
+    return;
+  }
   // A repeated pixel can run into the cooldown that its own first attempt started.
   if (id !== null && (reason === 'unavailable' || (unconfirmed.repeated && reason !== 'invalid'))) {
     unconfirmed.repeated = true;

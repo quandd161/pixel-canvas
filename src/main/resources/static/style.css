@@ -15,7 +15,7 @@ footer { bottom: 12px; }
 #palette { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
 #palette button { width: 28px; height: 28px; padding: 0; border: 1px solid #0006; border-radius: 4px; cursor: pointer; }
 #palette button[aria-checked="true"] { outline: 2px solid #fff; outline-offset: 1px; }
-header button, #history button, #heat button {
+header button, #history button, #heat button, #captcha button {
   padding: 4px 12px; font: inherit; color: inherit; background: #3b414b; border: 1px solid #555d6b;
   border-radius: 6px; cursor: pointer;
 }
@@ -31,5 +31,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid #fff; outline-off
 #heat-never, #heat-scale { height: 12px; border-radius: 2px; }
 #heat-never { background: #fff; }
 #heat-ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+#captcha { color: inherit; background: #1c1f24; border: 1px solid #3b414b; border-radius: 8px; text-align: center; }
+#captcha::backdrop { background: #0008; }
+#captcha p { max-width: 300px; margin: 0 0 12px; }
+#captcha-widget { min-width: 300px; min-height: 65px; margin-bottom: 12px; }
 /* On a phone the buttons go below the title. */
 @media (max-width: 600px) { #position:empty { flex-basis: 100%; } }

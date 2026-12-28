@@ -9,6 +9,8 @@ import dev.pixelcanvas.canvas.CanvasProperties;
 import dev.pixelcanvas.canvas.CanvasReplica;
 import dev.pixelcanvas.canvas.PixelEvent;
 import dev.pixelcanvas.canvas.PixelPublisher;
+import dev.pixelcanvas.captcha.CaptchaProperties;
+import dev.pixelcanvas.captcha.HumanPass;
 import dev.pixelcanvas.limit.ClientAddress;
 import dev.pixelcanvas.limit.ConnectionLimiter;
 import dev.pixelcanvas.limit.MessageBudget;
@@ -51,6 +53,10 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final CanvasProperties properties;
 
+	private final CaptchaProperties captcha;
+
+	private final HumanPass passes;
+
 	private final ConnectionLimiter connections;
 
 	private final PaintLimiter limiter;
@@ -65,9 +71,12 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 
 	private final MeterRegistry meters;
 
-	CanvasWebSocketHandler(CanvasProperties properties, ConnectionLimiter connections, PaintLimiter limiter, PixelPublisher publisher,
-			CanvasReplica replica, PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
+	CanvasWebSocketHandler(CanvasProperties properties, CaptchaProperties captcha, HumanPass passes,
+			ConnectionLimiter connections, PaintLimiter limiter, PixelPublisher publisher, CanvasReplica replica,
+			PixelBroadcaster broadcaster, JsonMapper json, MeterRegistry meters) {
 		this.properties = properties;
+		this.captcha = captcha;
+		this.passes = passes;
 		this.connections = connections;
 		this.limiter = limiter;
 		this.publisher = publisher;
@@ -94,7 +103,8 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		session.getAttributes().put(BUDGET, new MessageBudget());
 		session.getAttributes().put(USER, userId);
 		Hello hello = new Hello(properties.width(), properties.height(), properties.cooldown().toMillis(),
-				properties.heartbeat().toMillis(), properties.resend().toMillis());
+				properties.heartbeat().toMillis(), properties.resend().toMillis(),
+				captcha.enabled() ? captcha.siteKey() : null);
 		session.getAttributes().put(CLIENT, broadcaster.add(session, message(hello)));
 	}
 
@@ -134,6 +144,10 @@ class CanvasWebSocketHandler extends TextWebSocketHandler {
 		}
 
 		String userId = (String) session.getAttributes().get(USER);
+		if (!passes.allows(userId, place.pass())) {
+			reject(client, id, "captcha", 0, startedAt);
+			return;
+		}
 		String address = (String) session.getAttributes().get(ADDRESS);
 		try {
 			PaintLimiter.Decision decision = limiter.tryPaint(userId, address);

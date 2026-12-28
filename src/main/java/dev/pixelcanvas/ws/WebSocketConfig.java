@@ -26,7 +26,7 @@ class WebSocketConfig implements WebSocketConfigurer {
 	@Bean
 	ServletServerContainerFactoryBean webSocketContainer() {
 		ServletServerContainerFactoryBean container = new ServletServerContainerFactoryBean();
-		// A place message is well under 100 bytes. The buffer is per connection, so keep it small.
+		// A place message is well under 200 bytes. The buffer is per connection, so keep it small.
 		container.setMaxTextMessageBufferSize(1024);
 		container.setMaxBinaryMessageBufferSize(1024);
 		return container;

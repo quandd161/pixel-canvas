@@ -13,15 +13,17 @@ final class Messages {
 	 * Client to server.
 	 * @param id a random number that the answer repeats. A client that gets no answer sends the pixel again
 	 * with the same id, and it is painted only once. Null for a client that does not want a confirmation.
+	 * @param pass from {@link dev.pixelcanvas.captcha.HumanPass}, or null
 	 */
-	record Place(Long id, int x, int y, int color) {
+	record Place(Long id, int x, int y, int color, String pass) {
 	}
 
 	/** First message on a connection: from here on the client receives every update. */
-	record Hello(String type, int width, int height, long cooldownMs, long heartbeatMs, long resendMs) {
+	record Hello(String type, int width, int height, long cooldownMs, long heartbeatMs, long resendMs,
+			String captchaSiteKey) {
 
-		Hello(int width, int height, long cooldownMs, long heartbeatMs, long resendMs) {
-			this("hello", width, height, cooldownMs, heartbeatMs, resendMs);
+		Hello(int width, int height, long cooldownMs, long heartbeatMs, long resendMs, String captchaSiteKey) {
+			this("hello", width, height, cooldownMs, heartbeatMs, resendMs, captchaSiteKey);
 		}
 
 	}

@@ -17,6 +17,13 @@ groups:
         annotations:
           summary: "1% số ô mất hơn {{ $value | humanizeDuration }} mới được ghi"
 
+      # Whoever solved a captcha within the last hour can go on, but nobody new can paint.
+      - alert: CaptchaUnavailable
+        expr: sum(increase(canvas_captcha_total{result="unavailable"}[1m])) > 0
+        for: 10s
+        annotations:
+          summary: "Không kiểm tra được CAPTCHA, người mới không tô được"
+
       # Not urgent, because the other node takes over. A cluster that is starting must not send a mail.
       - alert: NodeMissing
         expr: (count(up{job="app"} == 1) or vector(0)) < 2

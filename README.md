@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 10 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 11 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -54,6 +54,15 @@ ALERT_SMTP_USER=canvas@example.com
 ALERT_SMTP_PASSWORD='...'           # giữ dấu nháy đơn; mật khẩu không được chứa dấu nháy đơn
 ```
 
+Để chặn bot bằng CAPTCHA (mặc định tắt), tạo một widget Turnstile miễn phí trong trang quản trị của Cloudflare, khai báo tên miền của trang, rồi thêm hai khóa vào `.env`:
+
+```bash
+CAPTCHA_SITE_KEY=...
+CAPTCHA_SECRET_KEY=...
+```
+
+Để thử mà không cần tài khoản, dùng khóa thử của Cloudflare, luôn cho qua: `1x00000000000000000000AA` và `1x0000000000000000000000000000000AA`. Đừng dùng khóa thử trên trang thật.
+
 ## Kiến trúc
 
 ```
@@ -74,10 +83,11 @@ Trình duyệt ──> nginx ────┤           ├
 - **Không sai màu khi hai người tô cùng một ô:** mọi node đọc cùng một log theo cùng thứ tự, và WebSocket giữ đúng thứ tự frame, nên client chỉ cần áp dụng lần lượt.
 - **Tua lại lịch sử:** log được phục vụ theo từng khúc 100.000 ô ở `/api/history/{id}/{khúc}`. Khúc đã đầy không bao giờ đổi, nên được cache vĩnh viễn và chỉ đọc từ Kafka một lần. `id` gồm ID của topic, để cache không trả nhầm lịch sử của một canvas khác. Trình duyệt tải các khúc rồi tự phát lại.
 - **Heatmap:** mỗi node đếm số lần tô của từng khối 10 x 10 ô ngay khi đọc log, nên `/api/heatmap` chỉ trả về 10.000 số có sẵn trong RAM. Đọc lại một ô của log hai lần không làm sai canvas, nhưng làm sai số đếm. Vì vậy số đếm và vị trí trong log được lưu cùng một lúc, và ô nào đã đếm thì bỏ qua.
-- **Chống bot bằng ba lớp,** lớp rẻ nhất chặn trước. Cấu hình ở `canvas.limits`:
+- **Chống bot bằng bốn lớp,** lớp rẻ nhất chặn trước. Cấu hình ở `canvas.limits` và `canvas.captcha`:
   1. Mỗi kết nối: gửi quá 20 message liền một lúc, hoặc quá 5 message/giây kéo dài, thì bị ngắt. Tính trong RAM, không gọi Redis.
   2. Mỗi địa chỉ IP: tối đa 50 kết nối tới một node.
-  3. Mỗi địa chỉ IP trên toàn cụm: 20 ô liền một lúc, rồi 2 ô/giây. Thuật toán GCRA chạy trong Redis, cùng một bước atomic với cooldown. IPv6 tính theo khối /64.
+  3. CAPTCHA (nếu bật): xem thì tự do, tô ô đầu tiên thì phải giải. Giải xong được một giấy phép có chữ ký, dùng trong 1 giờ và gắn với một `uid`. Node nào cũng tự kiểm tra được giấy phép, không cần Redis hay Cloudflare.
+  4. Mỗi địa chỉ IP trên toàn cụm: 20 ô liền một lúc, rồi 2 ô/giây. Thuật toán GCRA chạy trong Redis, cùng một bước atomic với cooldown. IPv6 tính theo khối /64.
 - **Dự phòng** (`compose.ha.yml`), mỗi loại dữ liệu một mức an toàn:
   - *Kafka* giữ bức tranh nên không được mất ô nào. Mỗi ô có 3 bản, và chỉ được tính là đã tô khi ít nhất 2 broker đã có nó.
   - *Redis* chỉ giữ cooldown và checkpoint nên chép sang bản dự phòng sau khi đã trả lời, nhanh hơn. Khi primary chết, vài ghi cuối có thể mất: cùng lắm là có người được tô sớm một lần.
@@ -155,7 +165,8 @@ CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đ
 - Cụm có dự phòng chạy hết trên một máy, nên chịu được một tiến trình chết chứ không chịu được cả máy chết. Muốn vậy phải chia ra ít nhất 3 máy.
 - `compose.yml` thường chỉ có một Redis và một Kafka. Thiếu một trong hai thì vẫn xem được canvas nhưng không tô được.
 - Số bản sao của log được đặt lúc tạo topic. Đổi `canvas.log-replicas` sau đó không thêm bản sao cho topic đã có.
-- `uid` vẫn do trình duyệt tự sinh. Để server cấp cũng không giúp gì, vì bot có thể xin thêm; giới hạn thật nằm ở địa chỉ IP. Bot có nhiều IP thì vẫn qua được, muốn chặn phải thêm CAPTCHA hoặc đăng nhập.
+- `uid` vẫn do trình duyệt tự sinh. Khi bật CAPTCHA, mỗi `uid` mới phải giải một lần mỗi giờ. Bot thuê người giải, hoặc vượt được Turnstile, thì vẫn tô được, với tốc độ như một người cho mỗi lần giải.
+- Khi bật CAPTCHA, trình duyệt của người tô tải một script của Cloudflare, nên Cloudflare thấy địa chỉ IP của họ. Người chỉ xem thì không. Nếu Cloudflare có sự cố, người đã giải trong vòng một giờ vẫn tô được, người mới thì không.
 - Người dùng chung một IP (trường học, mạng di động) dùng chung giới hạn 2 ô/giây.
 - Cụm tin header `X-Forwarded-For` từ nginx, nên không được mở cổng của node ra ngoài. Nếu đặt thêm CDN trước nginx thì phải cấu hình để nginx lấy đúng IP của client.
 
@@ -426,8 +437,24 @@ Trước đó server chỉ trả lời khi từ chối, nên ô nằm trên mộ
 
 Thử bằng Chrome: treo nginx rồi tô ngay một ô. Trình duyệt nối lại sau 2,9 giây, tự gửi lại ô đó, và người khác thấy nó.
 
+## Giai đoạn 11: CAPTCHA (xong)
+
+Giới hạn theo IP không chặn được bot có nhiều IP. Thử bằng `loadtest/bot.js`: 200 người dùng giả tấn công 10 giây, tắt giới hạn theo IP để giả lập mỗi người một IP, cooldown 1 giây:
+
+| | Ô bot tô được |
+|:--|---:|
+| Không có CAPTCHA | 1977 |
+| Có CAPTCHA | 0 |
+
+Trong Chrome, với widget thật và khóa thử của Cloudflare: từ lúc bấm tô ô đầu tiên đến khi ô hiện ra mất 2,1 giây, và người tô không phải bấm thêm gì. Các ô sau không bị hỏi. Giấy phép hết hạn thì bị hỏi lại, và ô đang chờ tự được gửi đi.
+
+- **Một token chỉ đổi được một giấy phép.** Theo tài liệu, Turnstile cần vài giây mới nhận ra token đã dùng. Trong lúc đó một lần giải đủ cho vô số người dùng giả, nên server tự nhớ các token đã dùng trong 5 phút.
+- **Lỗi cấu hình không bị đổ cho người dùng.** Khóa bí mật sai hoặc Cloudflare không trả lời thì trang báo "chưa kiểm tra được", và cảnh báo `CaptchaUnavailable` gửi thư.
+- **Token bịa cũng tốn một request tới Cloudflare,** nên nginx giới hạn mỗi địa chỉ 30 lần liền một lúc, rồi 30 lần mỗi phút.
+
+Chưa thử với khóa thật.
+
 ## Có thể làm tiếp
 
 - Đo 10.000 kết nối, với k6 trên một máy khác.
-- CAPTCHA hoặc đăng nhập, để chặn bot có nhiều IP.
 - Chia cụm ra nhiều máy.
