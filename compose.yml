@@ -84,6 +84,8 @@ services:
     configs:
       - source: nginx-nodes
         target: /etc/nginx/nodes.conf
+      - source: nginx-sockets
+        target: /etc/nginx/sockets.conf
       - source: nginx-machines
         target: /etc/nginx/machines.conf
     ulimits:
@@ -216,6 +218,8 @@ services:
 configs:
   nginx-nodes:
     content: server app:8080 resolve fail_timeout=2s; # every replica, also those that start later
+  nginx-sockets:
+    content: server app:8080 resolve max_fails=0;
   nginx-machines:
     content: server 127.0.0.1:8081; # only this one
   # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and

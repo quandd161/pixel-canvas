@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 14 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 15 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -172,7 +172,9 @@ CONNECTIONS=10000 PIXELS_PER_SEC=50 loadtest/crowd.sh
 TARGET=app CONNECTIONS=10000 loadtest/crowd.sh      # tất cả vào một node, không qua nginx
 ```
 
-`crowd.sh` đo độ trễ của mọi ô ở mọi người xem, báo lỗi nếu có người thiếu một ô, và in CPU của từng dịch vụ lẫn của chính nó. Nếu cả máy gần hết CPU thì đừng tin số đo.
+Nếu cụm đã bật HTTPS (có `DOMAIN` và chứng chỉ) thì `crowd.sh` tự đo qua HTTPS.
+
+`crowd.sh` đo độ trễ của mọi ô ở mọi người xem, báo lỗi nếu có người thiếu một ô, và in CPU và RAM của từng dịch vụ cùng CPU của chính nó. Nếu cả máy gần hết CPU thì đừng tin số đo.
 
 ### Baseline, 2026-12-24
 
@@ -194,29 +196,31 @@ CPU 100% là một luồng. Ở hai mức cuối, k6 cũng không gửi kịp s�
 CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false \
   docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
 loadtest/failover.sh kafka-2 kill       # hoặc pause: treo thay vì chết
+loadtest/failover.sh app restart        # cả hai node cùng lúc
 ```
 
 Script cho 100 người tô, làm hỏng một dịch vụ, rồi đọc log để so với những ô đã được xác nhận. Script báo lỗi nếu có ô bị mất, bị ghi hai lần hoặc không có câu trả lời, hoặc nếu gián đoạn quá 20 giây (`MAX_SILENCE_MS`).
 
 ## CI
 
-Mỗi lần push lên `main` hoặc mở pull request, GitHub Actions chạy ba việc song song (`.github/workflows/ci.yml`):
+Mỗi lần push lên `main` hoặc mở pull request, GitHub Actions chạy bốn việc song song (`.github/workflows/ci.yml`):
 
 - **test:** toàn bộ test, với Redis và Kafka thật qua Testcontainers.
 - **config:** kiểm tra file compose, cảnh báo, dashboard, script và chính workflow.
-- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary, một broker, rồi nginx đang phục vụ. Đạt khi không mất ô nào, và có email báo sự cố rồi email báo đã hết.
+- **cluster:** dựng cụm có dự phòng cùng phần theo dõi, giết Redis primary, một broker, rồi nginx đang phục vụ, và khởi động lại mọi node cùng lúc. Đạt khi không mất ô nào, và có email báo sự cố rồi email báo đã hết.
+- **machines:** dựng ba máy giả lập, tắt điện một máy, cô lập một máy, rồi xin chứng chỉ HTTPS cho cả ba.
 
 CI không đo hiệu năng: máy của GitHub dùng chung, nên số đo thay đổi theo từng lần chạy.
 
 ## Giới hạn đã biết
 
-- Mức 10.000 kết nối được đo trên một máy, với người xem không tải bức tranh ban đầu (500 KB mỗi người). Ngoài thực tế còn có mạng chậm và TLS.
+- Mức 10.000 kết nối được đo trên một máy, với người xem không tải bức tranh ban đầu (500 KB mỗi người). Ngoài thực tế còn có mạng chậm.
 - Trình duyệt gửi lại một ô tối đa 30 giây (`canvas.resend`), rồi báo cho người tô. Tải lại trang trong lúc đó thì ô đang chờ bị bỏ, và có thể đã được ghi hoặc chưa.
 - Một ô vẫn có thể bị ghi hai lần nếu bản gửi lại tới một node khác khi bản đầu còn đang trên đường vào Kafka. Cooldown che gần hết khoảng này, và chưa lần thử nào gặp.
 - Log chỉ có thêm chứ không bớt. Ở 500 ô/giây đo được khoảng 42 byte mỗi ô, trong đó 8 byte là mã của ô. Ghi theo lô lớn thì chỉ khoảng 20 byte (tính ra: 12 byte đo được trước khi có mã, cộng 8).
 - Xóa topic Kafka thì phải khởi động lại mọi node.
 - Xem lại phải tải toàn bộ lịch sử: 7 byte mỗi ô, tức 35 MB cho 5 triệu ô. Với hàng trăm triệu ô thì cần thêm bản rút gọn.
-- Khi mọi node cùng khởi động lại, nginx trả 502 thêm khoảng 2 giây sau khi node đã sẵn sàng.
+- Khi mọi node cùng khởi động lại, nginx trả 502 cho trang và API thêm khoảng 2 giây sau khi node đã sẵn sàng. WebSocket thì không bị.
 - Cụm có dự phòng chạy hết trên một máy, nên chịu được một tiến trình chết chứ không chịu được cả máy chết. Muốn vậy phải chia ra ít nhất 3 máy.
 - `compose.yml` thường chỉ có một Redis và một Kafka. Thiếu một trong hai thì vẫn xem được canvas nhưng không tô được.
 - Số bản sao của log được đặt lúc tạo topic. Đổi `canvas.log-replicas` sau đó không thêm bản sao cho topic đã có.
@@ -582,7 +586,26 @@ Thử với Pebble, máy chủ thử nghiệm của Let's Encrypt.
 - **WebSocket chỉ nhận trang của chính mình.** Node phải biết người dùng đang dùng HTTPS, nếu không nó từ chối luôn cả trang thật. Vì vậy nginx gửi kèm giao thức và cổng.
 - Chứng chỉ được gia hạn khi còn một phần ba thời hạn. Còn dưới 10 ngày mà chưa gia hạn được thì cảnh báo `CertificateExpires` gửi thư.
 
-Chưa thử: tên miền thật với Let's Encrypt, và 10.000 người xem qua HTTPS. Tính theo bảng trên, nginx sẽ cần khoảng 770 MB RAM cho mức đó.
+Chưa thử: tên miền thật với Let's Encrypt.
+
+## Giai đoạn 15: 10.000 người qua HTTPS (xong)
+
+Đo như giai đoạn 12: cụm hai node, 50 ô/giây, công cụ đo chạy chung máy, mỗi lần 12 giây. Cả hai dòng dùng cấu hình cuối cùng:
+
+| 10.000 người xem | p99 từng lần đo | CPU nginx | RAM nginx |
+|:--|---:|---:|---:|
+| HTTP | 183 và 185 ms | 192-197% | 315 MB |
+| HTTPS | 210, 195 và 198 ms | 227-235% | 658 MB |
+
+Trong mọi lần đo, từng người xem đều nhận đủ từng ô. CPU cả máy khi đo HTTPS là 608-636% trên 800%.
+
+Mục tiêu 300 ms đạt ngay từ lần đo đầu. Nhưng cho mọi người cùng vào một lúc, rồi khởi động lại mọi node, thì lộ ra ba lỗi. Hai lỗi sau có cả khi dùng HTTP:
+
+- **nginx đọc lại chứng chỉ quá thường xuyên.** Bộ nhớ đệm chỉ có một chỗ, mà chứng chỉ và khóa cần hai chỗ, nên chúng đẩy nhau ra. Sửa xong, RAM của nginx giảm từ 778 MB xuống 658 MB.
+- **Cùng vào một lúc thì hàng nghìn người bị từ chối.** Hàng chờ của Tomcat chỉ có 100 chỗ. Trong ba lần thử, chỉ 3997, 8233 và 9424 người trên 10.000 vào được. Với 4096 chỗ, cả 10.000 người vào được, cả ba lần.
+- **Sau khi mọi node khởi động lại, người xem quay lại rất chậm.** nginx thử một node vừa hỏng bằng một kết nối mỗi 2 giây, cho đến khi có kết nối kết thúc, mà WebSocket thì không kết thúc. Sau hơn 30 giây, mới khoảng 9 trên 1000 người vào lại được. Giờ cả 1000 người vào lại sau 11,6 giây, tính từ lúc bắt đầu khởi động lại. CI kiểm tra lỗi này ở mỗi lần push.
+
+Qua HTTPS, 10.000 người cần 7-11 giây để vào hết, so với khoảng 1 giây qua HTTP. Phần lớn thời gian đó do chính công cụ đo phải mã hóa cho 10.000 người, nên chưa biết nginx nhận được nhanh đến đâu.
 
 ## Có thể làm tiếp
 

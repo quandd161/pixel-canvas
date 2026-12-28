@@ -89,6 +89,9 @@ jobs:
         run: loadtest/failover.sh kafka kill
       - name: Lose the nginx in use
         run: loadtest/failover.sh nginx kill
+      # Nobody can paint until they have started, but then everybody has to get in again.
+      - name: Restart all nodes at once
+        run: loadtest/failover.sh app restart
       # From the metric to the mailbox: a mail about the outages, and as the newest one that they are over.
       - name: Alerts arrive by email
         run: loadtest/mails.sh

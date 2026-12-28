@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: loadtest/failover.sh kafka-2 kill     (or pause: the process hangs instead of dying)
+#    or: loadtest/failover.sh app restart      (both nodes at once)
 #    or: loadtest/failover.sh machine-1 kill   (or cut, or split; see loadtest/machines.sh)
 # Breaks one service of compose.ha.yml, or a whole machine, while 100 people paint, and shows what they notice. Fails if a
 # pixel got lost, was painted twice, or got no answer, or if the outage was longer than MAX_SILENCE_MS.

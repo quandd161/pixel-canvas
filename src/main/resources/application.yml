@@ -41,6 +41,8 @@ server:
   port: 8080
   tomcat:
     max-connections: 20000 # the default of 8192 is below the 10,000 client target
+    # When a proxy dies, everybody connects again within a second. The default is 100, and thousands were refused.
+    accept-count: 4096
 
 canvas:
   key-prefix: canvas

@@ -109,6 +109,11 @@ configs:
       server ${MACHINE_1}:8080 fail_timeout=2s;
       server ${MACHINE_2}:8080 fail_timeout=2s;
       server ${MACHINE_3}:8080 fail_timeout=2s;
+  nginx-sockets:
+    content: |
+      server ${MACHINE_1}:8080 max_fails=0;
+      server ${MACHINE_2}:8080 max_fails=0;
+      server ${MACHINE_3}:8080 max_fails=0;
   nginx-machines:
     content: |
       server ${MACHINE_1}:8081;

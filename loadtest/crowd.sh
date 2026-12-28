@@ -2,7 +2,8 @@
 # Usage: CONNECTIONS=10000 PIXELS_PER_SEC=50 loadtest/crowd.sh [compose project]
 # Measures the simple cluster with thousands of viewers. Start it with
 # CANVAS_KEYPREFIX=loadtest CANVAS_COOLDOWN=1s CANVAS_LIMITS_PERIP=false.
-# TARGET=app goes to one node directly, without nginx. CONNECT_PER_SEC says how fast they arrive. Run it twice: the first run warms up the JVMs.
+# TARGET=app goes to one node directly, without nginx. CONNECT_PER_SEC says how fast they arrive. With HTTPS
+# turned on, everybody uses it. Run it twice: the first run warms up the JVMs.
 set -euo pipefail
 project=${1:-pixel-canvas} target=${TARGET:-nginx}
 
@@ -13,10 +14,12 @@ for service in nginx app redis kafka; do
     if [[ $service == "$target" && -z $url ]]; then
       address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$id")
       url="ws://$address:$([[ $service == app ]] && echo 8080 || echo 80)"
+      [[ $(curl -s -o /dev/null -w '%{redirect_url}' "http${url#ws}/") != https:* ]] || url="wss://$address:443"
     fi
     name=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.container-number"}}' "$id")
     groups+=("$service $name=/sys/fs/cgroup/system.slice/docker-$id.scope")
   done
 done
 ulimit -n 65536
-exec java -Xmx1g "$(dirname "$0")/Crowd.java" "$url" "${CONNECTIONS:-10000}" "${PIXELS_PER_SEC:-50}" "${DURATION_SEC:-15}" "${groups[@]}"
+echo "$url"
+exec java -Xmx2g "$(dirname "$0")/Crowd.java" "$url" "${CONNECTIONS:-10000}" "${PIXELS_PER_SEC:-50}" "${DURATION_SEC:-15}" "${groups[@]}"
