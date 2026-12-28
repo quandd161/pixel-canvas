@@ -6,7 +6,8 @@
 #   loadtest/machines.sh split 1       only the other two machines cannot reach it, but users can; also "join 1"
 #   loadtest/machines.sh compose 1 ps  docker compose on one of them
 #   loadtest/machines.sh down          deletes everything
-# loadtest/failover.sh measures what painters notice. COMPOSE_PROFILES=cluster,monitoring adds the monitoring.
+# loadtest/failover.sh measures what painters notice. COMPOSE_PROFILES=cluster,monitoring adds the monitoring,
+# and DOMAIN=canvas.test HTTPS with a test certificate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,7 +15,7 @@ outer() { docker compose --env-file /dev/null -f loadtest/machines.yml "$@"; }
 on() { local n=$1; shift; outer exec -T "machine-$n" "$@"; }
 
 action=${1:-} n=${2:-}
-[[ $action == @(up|down) || $n == [123] ]] || { sed -n '2,10s/^# *//p' "$0"; exit 2; }
+[[ $action == @(up|down) || $n == [123] ]] || { sed -n '2,8s/^# *//p' "$0"; exit 2; }
 case $action in
   up)
     outer up -d --wait

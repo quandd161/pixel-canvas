@@ -24,6 +24,12 @@ scrape_configs:
     file_sd_configs:
       - files: [/etc/prometheus/nginx-targets.json]
 
+  # When the certificate expires. Nothing without HTTPS.
+  - job_name: certificate
+    metrics_path: /certificate/metrics
+    file_sd_configs:
+      - files: [/etc/prometheus/nginx-targets.json]
+
   # One exporter asks every Redis.
   - job_name: redis
     metrics_path: /scrape

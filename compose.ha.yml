@@ -35,7 +35,7 @@ x-nginx: &nginx
     INTERFACE: eth0
   healthcheck:
     # Itself, and whoever has the shared address.
-    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://172.30.77.10/"]
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/ready && wget -q -O /dev/null http://172.30.77.10:8081/ready"]
     interval: 2s
     timeout: 2s
     retries: 10

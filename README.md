@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 13 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 14 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -44,6 +44,7 @@ loadtest/machines.sh up             # http://172.30.78.10
 loadtest/machines.sh kill 1         # máy 1 mất điện; "start 1" bật lại
 loadtest/machines.sh cut 1          # máy 1 đứt mạng; "join 1" nối lại
 loadtest/machines.sh down           # xóa hết
+DOMAIN=canvas.test loadtest/machines.sh up      # với HTTPS và chứng chỉ thử; loadtest/https.sh kiểm tra
 ```
 
 Với ba máy Linux thật trong cùng một mạng LAN: chép thư mục này (đã `./mvnw package`) lên cả ba, tạo file `.env` trên từng máy, rồi chạy `docker compose up -d --build` trên từng máy. Lần đầu tiên, trang chỉ mở được khi cả ba máy đã chạy, có thể chậm thêm khoảng một phút. Về sau hai máy là đủ.
@@ -62,9 +63,9 @@ SHARED_ADDRESS=10.0.0.10/24 # một địa chỉ còn trống trong mạng; ngư
 
 Trước khi mở cho người ngoài:
 
-- **Tường lửa là bắt buộc.** Kafka, Redis và Sentinel không có mật khẩu, nên ai vào được các cổng đó là sửa được bức tranh. Người ngoài chỉ được vào cổng 80. Giữa ba máy cần mở các cổng 6379, 8080, 8081, 9092, 9094 (cả UDP), 9193, 26379 và giao thức VRRP (số 112). Riêng cổng 9094 do Docker mở nên `ufw` không chặn được, hãy chặn ở tường lửa của mạng.
+- **Tường lửa là bắt buộc.** Kafka, Redis và Sentinel không có mật khẩu, nên ai vào được các cổng đó là sửa được bức tranh. Người ngoài chỉ được vào cổng 80 và 443. Giữa ba máy cần mở các cổng 6379, 8080, 8081, 9092, 9094 (cả UDP), 9193, 26379 và giao thức VRRP (số 112). Riêng cổng 9094 do Docker mở nên `ufw` không chặn được, hãy chặn ở tường lửa của mạng.
 - **Đồng bộ giờ cả ba máy** (NTP): độ trễ, lịch sử và giấy phép CAPTCHA đều dùng giờ của máy.
-- **Nhiều nhà cung cấp cloud không cho hai máy dùng chung một địa chỉ.** Khi đó hãy dùng load balancer của họ trỏ tới cổng 80 của cả ba máy.
+- **Nhiều nhà cung cấp cloud không cho hai máy dùng chung một địa chỉ.** Khi đó hãy dùng load balancer của họ trỏ tới cổng 80 và 443 của cả ba máy, ở chế độ TCP để HTTPS đi thẳng tới nginx.
 
 Theo dõi cụm: thêm `--profile monitoring` vào lệnh `up` của một trong hai cụm, rồi mở http://localhost:3001 (Grafana, không cần đăng nhập). Prometheus ở http://localhost:9091. Cảnh báo được gửi qua email, mặc định vào hộp thư thử ở http://localhost:8025. Phần này cần thêm khoảng 450 MB RAM.
 
@@ -85,6 +86,18 @@ ALERT_SMTP_TLS=true
 ALERT_SMTP_USER=canvas@example.com
 ALERT_SMTP_PASSWORD='...'           # giữ dấu nháy đơn; mật khẩu không được chứa dấu nháy đơn
 ```
+
+Để dùng HTTPS với tên miền của bạn (mặc định tắt), thêm vào `.env`:
+
+```bash
+DOMAIN=canvas.example.com
+HTTP_PORT=80        # mở cho bên ngoài; cụm ba máy không cần hai dòng này
+HTTPS_PORT=443
+```
+
+Tên miền phải trỏ tới cụm, và cổng 80 với 443 phải mở từ Internet. Cụm tự xin chứng chỉ của Let's Encrypt trong khoảng một phút, rồi chuyển mọi người sang HTTPS và tự gia hạn. Trong lúc chưa có chứng chỉ, trang vẫn chạy bằng HTTP. Nếu không thấy HTTPS, xem lý do bằng `docker compose logs certificate`. Muốn thử nhiều lần thì thêm `ACME_SERVER=letsencrypt-staging`, vì Let's Encrypt giới hạn số lần xin; trình duyệt sẽ không tin chứng chỉ thử đó.
+
+Để tắt HTTPS: bỏ `DOMAIN` khỏi `.env`, chạy lại `docker compose up -d --remove-orphans`, rồi xóa chứng chỉ bằng `docker compose run --rm --entrypoint rm certificate /certs/site.pem /certs/metrics`. Trình duyệt nào từng mở trang vẫn đòi HTTPS thêm tối đa 30 ngày.
 
 Để chặn bot bằng CAPTCHA (mặc định tắt), tạo một widget Turnstile miễn phí trong trang quản trị của Cloudflare, khai báo tên miền của trang, rồi thêm hai khóa vào `.env`:
 
@@ -126,6 +139,7 @@ Trình duyệt ──> nginx ────┤           ├
   - *nginx* không giữ dữ liệu gì cần sao chép. Hai nginx dùng chung một địa chỉ ảo do keepalived (VRRP) giữ. nginx đang phục vụ chết hoặc treo thì con kia nhận địa chỉ đó.
   - *Ba máy* (`compose.machine.yml`): mỗi máy chạy đủ mọi thứ. Mọi quyết định cần hai máy đồng ý: Kafka chọn leader, Sentinel chọn primary, và máy nào không thấy hai máy kia thì không được giữ địa chỉ chung. Vì vậy một máy bị cô lập không thể tranh quyền với hai máy còn lại.
   - Ba Sentinel theo dõi Redis. Phải có 2 Sentinel đồng ý thì mới thay primary, để một Sentinel bị mất mạng không tự ý thay.
+- **HTTPS** (nếu đặt `DOMAIN`): service `certificate` xin và gia hạn chứng chỉ, nginx đọc lại file đó mỗi phút nên không cần khởi động lại và không ai bị ngắt. Trên ba máy, mỗi máy có chứng chỉ và khóa riêng. Let's Encrypt chỉ hỏi được máy đang giữ địa chỉ chung, nên máy đó hỏi lại hai máy kia khi không biết câu trả lời.
 - **Theo dõi:** Prometheus hỏi từng node mỗi 5 giây, không qua nginx. App đo hai độ trễ dưới dạng histogram, vì không thể cộng hay lấy trung bình p99 của nhiều node:
   - `canvas_place_seconds`: từ lúc node nhận lệnh tô đến lúc có kết quả, theo từng loại kết quả.
   - `canvas_log_delay_seconds`: từ lúc tô, trên bất kỳ node nào, đến lúc node này đọc được ô đó.
@@ -552,7 +566,24 @@ Chưa kiểm tra được trên máy giả lập:
 
 Máy vừa có mạng lại còn giữ bức tranh cũ trong khoảng nửa giây. Ai mở trang đúng lúc đó và gặp đúng máy đó có thể thiếu vài ô cho đến khi tải lại trang.
 
+## Giai đoạn 14: HTTPS (xong, với chứng chỉ thử)
+
+Thử với Pebble, máy chủ thử nghiệm của Let's Encrypt.
+
+| 1000 kết nối, 500 ô/giây, đo hai lần | p99 | CPU nginx | RAM nginx thêm cho mỗi kết nối |
+|:--|---:|---:|---:|
+| HTTP | 125 và 121 ms | 39-44% | khoảng 32 KB |
+| HTTPS | 129 và 124 ms | 49-53% | khoảng 77 KB |
+
+- **Ba máy đều có chứng chỉ riêng** ngay lần xin đầu tiên, dù chỉ máy giữ địa chỉ chung nhận được câu hỏi của Let's Encrypt.
+- **Tắt điện máy đang phục vụ:** 1126 ô đã gửi, 0 ô mất, gián đoạn 3,5 giây, như với HTTP.
+- **Thay chứng chỉ khi đang có người xem:** kết nối vẫn giữ nguyên, người vào sau nhận chứng chỉ mới.
+- **Chrome:** mở `http://` thì được chuyển sang `https://`, tải được bức tranh và hiện "Đã kết nối".
+- **WebSocket chỉ nhận trang của chính mình.** Node phải biết người dùng đang dùng HTTPS, nếu không nó từ chối luôn cả trang thật. Vì vậy nginx gửi kèm giao thức và cổng.
+- Chứng chỉ được gia hạn khi còn một phần ba thời hạn. Còn dưới 10 ngày mà chưa gia hạn được thì cảnh báo `CertificateExpires` gửi thư.
+
+Chưa thử: tên miền thật với Let's Encrypt, và 10.000 người xem qua HTTPS. Tính theo bảng trên, nginx sẽ cần khoảng 770 MB RAM cho mức đó.
+
 ## Có thể làm tiếp
 
-- Chạy trên ba máy thật.
-- HTTPS.
+- Chạy trên ba máy thật, với tên miền thật.

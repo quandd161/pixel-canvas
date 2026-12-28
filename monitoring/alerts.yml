@@ -39,6 +39,13 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} không trả lời"
 
+      # It is renewed when a third of its time is left, so something has been failing for days. 0: there is none yet.
+      - alert: CertificateExpires
+        expr: certificate_expires_seconds - time() < 10 * 86400
+        for: 15m
+        annotations:
+          summary: "Chứng chỉ HTTPS trên {{ $labels.instance }} chưa có hoặc sắp hết hạn"
+
       - alert: LogNotFullyReplicated
         expr: |
           min(canvas_log_replicas_in_sync) < max(canvas_log_replicas) or min(canvas_log_replicas_in_sync) == 0

@@ -56,7 +56,10 @@ jobs:
       - name: Dashboard
         run: jq empty monitoring/grafana/dashboards/*.json
       - name: Scripts
-        run: shellcheck loadtest/*.sh keepalived/*.sh redis/*.sh
+        # Not the one of the runner: other versions find other things.
+        run: >
+          docker run --rm -v "$PWD:/repo:ro" -w /repo koalaman/shellcheck:v0.12.0
+          loadtest/*.sh keepalived/*.sh redis/*.sh certificate/*.sh
       - name: Workflows
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 
@@ -111,6 +114,11 @@ jobs:
         run: loadtest/failover.sh machine-1 kill
       - name: Two machines cannot reach the third, but users can
         run: loadtest/failover.sh machine-2 split
+      # Last, because the other tests use HTTP.
+      - name: Every machine gets a certificate
+        run: |
+          DOMAIN=canvas.test loadtest/machines.sh up
+          loadtest/https.sh
       - name: Logs
         if: failure()
         run: |

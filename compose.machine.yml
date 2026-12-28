@@ -2,7 +2,7 @@
 # runs all of this, and only its file .env differs, see README.md. loadtest/machines.sh tries it out on a
 # single machine.
 # The services use the network of the machine itself. They reach each other under its address, and a firewall
-# such as ufw applies to them. It has to keep everybody else away from all ports but 80: Kafka, Redis and
+# such as ufw applies to them. It has to keep everybody else away from all ports but 80 and 443: Kafka, Redis and
 # Sentinel ask for no password, and a node believes the client address that nginx tells it.
 name: pixel-canvas-machine
 
@@ -78,6 +78,10 @@ services:
     healthcheck:
       retries: 45
 
+  # Each machine gets a certificate of its own, so no private key has to travel.
+  certificate:
+    <<: *machine
+
   # Every machine watches all three, so that somebody is left to tell when one dies. Only one of the
   # Alertmanagers sends the mail: they tell each other what they have sent.
   prometheus:
@@ -105,6 +109,11 @@ configs:
       server ${MACHINE_1}:8080 fail_timeout=2s;
       server ${MACHINE_2}:8080 fail_timeout=2s;
       server ${MACHINE_3}:8080 fail_timeout=2s;
+  nginx-machines:
+    content: |
+      server ${MACHINE_1}:8081;
+      server ${MACHINE_2}:8081;
+      server ${MACHINE_3}:8081;
   app-targets:
     content: |
       scrape_configs:

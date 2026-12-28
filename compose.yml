@@ -76,22 +76,45 @@ services:
     profiles: [cluster]
     image: nginx:1.29-alpine
     ports:
-      - "127.0.0.1:8090:80"
+      - "${HTTP_PORT:-127.0.0.1:8090}:80"
+      - "${HTTPS_PORT:-127.0.0.1:8443}:443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - certs:/certs:ro
     configs:
       - source: nginx-nodes
         target: /etc/nginx/nodes.conf
+      - source: nginx-machines
+        target: /etc/nginx/machines.conf
     ulimits:
       nofile: 65536
     depends_on:
       app:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/ready"]
       interval: 2s
       timeout: 2s
       retries: 10
+
+  # HTTPS: gets a certificate and renews it. Only runs if there is a DOMAIN.
+  certificate:
+    profiles: [cluster]
+    image: goacme/lego:v5.10.3
+    entrypoint: [sh, /keep-certificate.sh]
+    init: true # stops at once
+    deploy:
+      replicas: 0${DOMAIN:+1} # 0 or 1
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      ACME_SERVER: ${ACME_SERVER:-letsencrypt}
+      LEGO_TLS_SKIP_VERIFY: ${ACME_TLS_SKIP_VERIFY:-false} # only for a test server
+    volumes:
+      - ./certificate/keep-certificate.sh:/keep-certificate.sh:ro
+      - certs:/certs
+      - lego-data:/lego-data # the account and its key
+    mem_limit: 128m
+    restart: unless-stopped
 
   # Metrics of the cluster: add --profile monitoring. Dashboard on http://localhost:3001
   prometheus:
@@ -193,6 +216,8 @@ services:
 configs:
   nginx-nodes:
     content: server app:8080 resolve fail_timeout=2s; # every replica, also those that start later
+  nginx-machines:
+    content: server 127.0.0.1:8081; # only this one
   # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and
   # with it from here, so "up == 0" does not last. That is why the alert counts the nodes.
   app-targets:
@@ -238,6 +263,8 @@ configs:
                   {{- else }}đã hết sự cố{{ end }}
 
 volumes:
+  certs:
+  lego-data:
   redis-data:
   kafka-data:
   prometheus-data:
