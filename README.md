@@ -110,6 +110,8 @@ CAPTCHA_SECRET_KEY=...
 
 ## Kiến trúc
 
+Bản giải thích từng bước, có hình: [docs/kien-truc.md](docs/kien-truc.md). Phần dưới là bản tóm tắt.
+
 ```
                           ┌─> node 1 ─┐  1. cooldown ──> Redis
 Trình duyệt ──> nginx ────┤           ├
