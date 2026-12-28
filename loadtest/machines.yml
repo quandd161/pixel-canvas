@@ -1,0 +1,82 @@
+# Three pretended machines for loadtest/machines.sh. Each is a container with its own Docker inside, so
+# compose.machine.yml runs in it exactly like on a real machine.
+name: pixel-canvas-machines
+
+x-machine: &machine
+  image: docker:29-dind
+  command: dockerd # without "-H tcp://...", which the image would add
+  privileged: true # Docker inside Docker does not work without it
+  working_dir: /pixel-canvas
+  stop_grace_period: 30s
+  healthcheck:
+    test: ["CMD", "docker", "info"]
+    interval: 1s
+    timeout: 5s
+    retries: 30
+
+x-environment: &environment
+  COMPOSE_DISABLE_ENV_FILE: 1 # the file .env is for the real cluster, and may hold real passwords
+  COMPOSE_FILE: compose.yml:compose.machine.yml
+  COMPOSE_PROFILES: ${COMPOSE_PROFILES:-cluster}
+  MACHINE_1: 172.30.78.11
+  MACHINE_2: 172.30.78.12
+  MACHINE_3: 172.30.78.13
+  SHARED_ADDRESS: 172.30.78.10/24
+  INTERFACE: eth0
+  CANVAS_KEYPREFIX: loadtest
+  CANVAS_COOLDOWN: 1s
+  CANVAS_LIMITS_PERIP: "false"
+
+services:
+  machine-1:
+    <<: *machine
+    hostname: machine-1
+    environment:
+      <<: *environment
+      MACHINE: 1
+      ADDRESS: 172.30.78.11
+    networks:
+      default:
+        ipv4_address: 172.30.78.11
+    volumes:
+      - ..:/pixel-canvas:ro
+      - machine-1:/var/lib/docker
+
+  machine-2:
+    <<: *machine
+    hostname: machine-2
+    environment:
+      <<: *environment
+      MACHINE: 2
+      ADDRESS: 172.30.78.12
+    networks:
+      default:
+        ipv4_address: 172.30.78.12
+    volumes:
+      - ..:/pixel-canvas:ro
+      - machine-2:/var/lib/docker
+
+  machine-3:
+    <<: *machine
+    hostname: machine-3
+    environment:
+      <<: *environment
+      MACHINE: 3
+      ADDRESS: 172.30.78.13
+    networks:
+      default:
+        ipv4_address: 172.30.78.13
+    volumes:
+      - ..:/pixel-canvas:ro
+      - machine-3:/var/lib/docker
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.78.0/24
+
+volumes:
+  machine-1:
+  machine-2:
+  machine-3:

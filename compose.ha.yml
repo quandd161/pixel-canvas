@@ -26,25 +26,13 @@ x-kafka: &kafka-environment
   # Nothing outside the containers connects, so there is no HOST listener.
   KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
 
-x-redis: &redis
-  # Sentinel changes the role of a Redis and has it write that to its configuration. So the file has to
-  # survive a restart: otherwise an old primary would come back as a second one.
-  command:
-    - sh
-    - -c
-    - |
-      if [ ! -f /data/redis.conf ]; then
-        printf 'appendonly yes\nreplica-announce-ip %s\n' "$$NAME" > /data/redis.conf
-        [ -z "$$PRIMARY" ] || echo "replicaof $$PRIMARY 6379" >> /data/redis.conf
-      fi
-      # Redis writes its modules there too, but the image adds them on every start, and twice is an error.
-      sed -i '/^loadmodule/d' /data/redis.conf
-      exec docker-entrypoint.sh redis-server /data/redis.conf
-
 x-nginx: &nginx
   build: keepalived
   image: pixel-canvas-ha-nginx
   cap_add: [NET_ADMIN] # to add and remove the shared address
+  environment:
+    SHARED_ADDRESS: 172.30.77.10/24
+    INTERFACE: eth0
   healthcheck:
     # Itself, and whoever has the shared address.
     test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://172.30.77.10/"]
@@ -55,20 +43,7 @@ x-nginx: &nginx
 x-sentinel: &sentinel
   image: redis:8-alpine
   extra_hosts: *hosts
-  command:
-    - sh
-    - -c
-    - |
-      if [ ! -f /data/sentinel.conf ]; then
-        cat > /data/sentinel.conf <<EOF
-      sentinel resolve-hostnames yes
-      sentinel announce-hostnames yes
-      sentinel monitor canvas redis 6379 2
-      sentinel down-after-milliseconds canvas 3000
-      sentinel failover-timeout canvas 10000
-      EOF
-      fi
-      exec docker-entrypoint.sh redis-server /data/sentinel.conf --sentinel
+  command: start-sentinel.sh redis
   depends_on:
     redis:
       condition: service_healthy
@@ -82,30 +57,28 @@ x-sentinel: &sentinel
 
 services:
   redis:
-    <<: *redis
+    command: start-redis.sh redis redis
     extra_hosts: *hosts
     networks:
       default:
         ipv4_address: 172.30.77.11
     ports: !reset []
-    environment:
-      NAME: redis
+    volumes:
+      - ./redis/start-redis.sh:/usr/local/bin/start-redis.sh:ro
 
   redis-2:
-    <<: *redis
     extends:
       file: compose.yml
       service: redis
+    command: start-redis.sh redis-2 redis
     extra_hosts: *hosts
     networks:
       default:
         ipv4_address: 172.30.77.12
     ports: !reset []
-    environment:
-      NAME: redis-2
-      PRIMARY: redis
     volumes: !override
       - redis-2-data:/data
+      - ./redis/start-redis.sh:/usr/local/bin/start-redis.sh:ro
     depends_on:
       redis:
         condition: service_healthy
@@ -115,14 +88,17 @@ services:
     <<: *sentinel
     volumes:
       - sentinel-1-data:/data
+      - ./redis/start-sentinel.sh:/usr/local/bin/start-sentinel.sh:ro
   sentinel-2:
     <<: *sentinel
     volumes:
       - sentinel-2-data:/data
+      - ./redis/start-sentinel.sh:/usr/local/bin/start-sentinel.sh:ro
   sentinel-3:
     <<: *sentinel
     volumes:
       - sentinel-3-data:/data
+      - ./redis/start-sentinel.sh:/usr/local/bin/start-sentinel.sh:ro
 
   kafka:
     extra_hosts: *hosts

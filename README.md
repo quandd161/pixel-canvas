@@ -4,7 +4,7 @@
 
 Một bức tranh 1000 x 1000 ô mà mọi người cùng vẽ và thấy nhau ngay lập tức. Mỗi người tô một ô sau mỗi 5 giây.
 
-Hiện tại: đã xong cả 12 giai đoạn. Kết quả từng bước nằm ở cuối file.
+Hiện tại: đã xong cả 13 giai đoạn. Kết quả từng bước nằm ở cuối file.
 
 ## Chạy
 
@@ -33,6 +33,38 @@ Chạy cụm có dự phòng: 2 nginx, 3 Kafka, 2 Redis, 3 Sentinel, 2 node, ở
 docker compose -f compose.yml -f compose.ha.yml --profile cluster up -d --build --wait
 docker compose -f compose.yml -f compose.ha.yml --profile cluster down      # thêm -v để xóa cả bức tranh
 ```
+
+### Ba máy
+
+Cụm ở trên chạy trên một máy, nên máy đó hỏng là mất hết. `compose.machine.yml` chia cụm ra ba máy, mất máy nào cũng chạy tiếp. Thử trên một máy Linux, với ba máy giả lập (mỗi máy là một container có Docker riêng), cần khoảng 5 GB RAM và 10 GB đĩa trống:
+
+```bash
+./mvnw package
+loadtest/machines.sh up             # http://172.30.78.10
+loadtest/machines.sh kill 1         # máy 1 mất điện; "start 1" bật lại
+loadtest/machines.sh cut 1          # máy 1 đứt mạng; "join 1" nối lại
+loadtest/machines.sh down           # xóa hết
+```
+
+Với ba máy Linux thật trong cùng một mạng LAN: chép thư mục này (đã `./mvnw package`) lên cả ba, tạo file `.env` trên từng máy, rồi chạy `docker compose up -d --build` trên từng máy. Lần đầu tiên, trang chỉ mở được khi cả ba máy đã chạy, có thể chậm thêm khoảng một phút. Về sau hai máy là đủ.
+
+```bash
+COMPOSE_FILE=compose.yml:compose.machine.yml
+COMPOSE_PROFILES=cluster,monitoring
+MACHINE=1                   # 1, 2 hoặc 3: khác nhau trên từng máy
+ADDRESS=10.0.0.1            # địa chỉ của chính máy này, cũng khác nhau
+INTERFACE=eth0              # card mạng có địa chỉ đó
+MACHINE_1=10.0.0.1          # từ đây trở xuống giống nhau trên cả ba máy
+MACHINE_2=10.0.0.2
+MACHINE_3=10.0.0.3
+SHARED_ADDRESS=10.0.0.10/24 # một địa chỉ còn trống trong mạng; người dùng mở địa chỉ này
+```
+
+Trước khi mở cho người ngoài:
+
+- **Tường lửa là bắt buộc.** Kafka, Redis và Sentinel không có mật khẩu, nên ai vào được các cổng đó là sửa được bức tranh. Người ngoài chỉ được vào cổng 80. Giữa ba máy cần mở các cổng 6379, 8080, 8081, 9092, 9094 (cả UDP), 9193, 26379 và giao thức VRRP (số 112). Riêng cổng 9094 do Docker mở nên `ufw` không chặn được, hãy chặn ở tường lửa của mạng.
+- **Đồng bộ giờ cả ba máy** (NTP): độ trễ, lịch sử và giấy phép CAPTCHA đều dùng giờ của máy.
+- **Nhiều nhà cung cấp cloud không cho hai máy dùng chung một địa chỉ.** Khi đó hãy dùng load balancer của họ trỏ tới cổng 80 của cả ba máy.
 
 Theo dõi cụm: thêm `--profile monitoring` vào lệnh `up` của một trong hai cụm, rồi mở http://localhost:3001 (Grafana, không cần đăng nhập). Prometheus ở http://localhost:9091. Cảnh báo được gửi qua email, mặc định vào hộp thư thử ở http://localhost:8025. Phần này cần thêm khoảng 450 MB RAM.
 
@@ -92,12 +124,13 @@ Trình duyệt ──> nginx ────┤           ├
   - *Kafka* giữ bức tranh nên không được mất ô nào. Mỗi ô có 3 bản, và chỉ được tính là đã tô khi ít nhất 2 broker đã có nó.
   - *Redis* chỉ giữ cooldown và checkpoint nên chép sang bản dự phòng sau khi đã trả lời, nhanh hơn. Khi primary chết, vài ghi cuối có thể mất: cùng lắm là có người được tô sớm một lần.
   - *nginx* không giữ dữ liệu gì cần sao chép. Hai nginx dùng chung một địa chỉ ảo do keepalived (VRRP) giữ. nginx đang phục vụ chết hoặc treo thì con kia nhận địa chỉ đó.
+  - *Ba máy* (`compose.machine.yml`): mỗi máy chạy đủ mọi thứ. Mọi quyết định cần hai máy đồng ý: Kafka chọn leader, Sentinel chọn primary, và máy nào không thấy hai máy kia thì không được giữ địa chỉ chung. Vì vậy một máy bị cô lập không thể tranh quyền với hai máy còn lại.
   - Ba Sentinel theo dõi Redis. Phải có 2 Sentinel đồng ý thì mới thay primary, để một Sentinel bị mất mạng không tự ý thay.
 - **Theo dõi:** Prometheus hỏi từng node mỗi 5 giây, không qua nginx. App đo hai độ trễ dưới dạng histogram, vì không thể cộng hay lấy trung bình p99 của nhiều node:
   - `canvas_place_seconds`: từ lúc node nhận lệnh tô đến lúc có kết quả, theo từng loại kết quả.
   - `canvas_log_delay_seconds`: từ lúc tô, trên bất kỳ node nào, đến lúc node này đọc được ô đó.
 - **Gộp update:** mọi ô được tô trong 100 ms đi chung một frame, nên số lần gửi chỉ phụ thuộc số client.
-- **Mỗi ô được xác nhận, và chỉ được tô một lần:** trình duyệt đặt cho mỗi ô một mã ngẫu nhiên, và server trả lời `placed` khi Kafka đã ghi. Chưa có trả lời thì trình duyệt gửi lại ô đó với cùng mã. Mã nằm trong log cùng với ô, nên node nào cũng biết ô đã được ghi hay chưa, kể cả node vừa khởi động. Tô lại lần nữa sẽ đè lên màu người khác vừa vẽ.
+- **Mỗi ô được xác nhận, và chỉ được tô một lần:** trình duyệt đặt cho mỗi ô một mã ngẫu nhiên, và server trả lời `placed` khi Kafka đã ghi. Chưa có trả lời thì trình duyệt gửi lại ô đó với cùng mã. Mã nằm trong log cùng với ô, nên node nào cũng biết ô đã được ghi hay chưa, kể cả node vừa khởi động. Tô lại lần nữa sẽ đè lên màu người khác vừa vẽ. Hiếm khi một ô vẫn vào log hai lần (xem giai đoạn 13). Mọi node đọc cùng một log nên đều bỏ qua lần thứ hai.
 - **Client tự nhận ra kết nối đã chết:** khi không ai vẽ, node gửi một frame rỗng mỗi 4 giây (`canvas.heartbeat`). Client không nhận được gì trong 12 giây thì kết nối lại. Khi đang chờ xác nhận một ô, client gửi một tin rỗng mỗi giây, để biết sớm hơn. Trình duyệt không tự biết, vì một proxy bị treo không đóng kết nối.
 - **Client chậm không ảnh hưởng người khác:** mỗi client có hàng đợi và virtual thread gửi riêng. Hàng đợi đầy thì client bị ngắt, sau đó tự kết nối lại và tải snapshot mới.
 
@@ -486,6 +519,40 @@ Lần đo đầu tiên đạt 252 ms, dưới mục tiêu 300 ms. Chỉ khi đo 
 
 Ngoài ra, node hết bộ nhớ trước đây bị treo dở mà không thoát. Giờ nó thoát ngay để Docker khởi động lại.
 
+## Giai đoạn 13: ba máy (xong, trên máy giả lập)
+
+Ba máy giả lập (`loadtest/machines.sh`), mỗi máy chạy đủ mọi thứ. 100 người tô, tổng cộng 50 ô/giây, mỗi tình huống đo một lần với cấu hình cuối cùng:
+
+| Sự cố | Máy đó đang giữ | Ô đã gửi | Mất | Tô hai lần | Gián đoạn |
+|:--|:--|---:|---:|---:|---:|
+| Mất điện | Địa chỉ chung | 1113 | 0 | 0 | 3,5 giây |
+| Mất điện | Redis primary, leader và controller của Kafka | 715 | 0 | 0 | 10,7 giây |
+| Đứt mạng | Địa chỉ chung, leader của Kafka, Redis primary | 666 | 0 | 0 | 9,1 giây |
+| Mất điện | Địa chỉ chung, Redis primary, controller của Kafka | 815 | 0 | 0 | 7,9 giây |
+| Hai máy kia không thấy nó, nhưng người dùng thấy | Địa chỉ chung | 1008 | 0 | 0 | 5,1 giây |
+| Như trên | Không giữ địa chỉ chung | 928 | 0 | 0 | 13,7 giây |
+
+Ở dòng thứ năm có 14 ô bị từ chối, và người tô được báo. Dòng cuối lâu nhất vì người đang nối vào node trên máy đó phải chờ 12 giây im lặng mới biết kết nối đã chết.
+
+- **Cả ba máy cùng mất điện:** có điện lại thì 12 giây sau trang chạy, không cần làm gì, và bức tranh giống hệt.
+- **Hai máy chết:** trang tắt hẳn. Máy còn lại không biết mình là máy cuối cùng hay chỉ bị cô lập, nên nó không được phép giữ địa chỉ chung. Bật thêm một máy thì 5 giây sau trang chạy lại.
+- **Mỗi máy tự theo dõi cả ba,** và ba Alertmanager báo cho nhau thư nào đã gửi. Tắt điện một máy thì vẫn có thư, và mỗi thư chỉ đến một lần.
+
+Bốn lỗi chỉ lộ ra khi cả một máy hỏng:
+
+- **Một ô vào log hai lần.** Máy chết đúng lúc Kafka đã nhận ô nhưng chưa chép đủ bản. Lúc đó chưa node nào đọc được nó, nên node nhận lần gửi lại tưởng là chưa có. Không chặn được lúc ghi, nên giờ mọi node bỏ qua mã đã gặp khi đọc log. Heatmap và phần tua lại lịch sử cũng vậy.
+- **Một máy bị cô lập làm sập cả trang.** Nó tưởng hai máy kia đã chết nên giành địa chỉ chung, và không ai tô được nữa. Giờ máy không thấy máy nào khác thì phải bỏ địa chỉ đó.
+- **Mọi người bị ngắt kết nối hai lần:** khi máy đứt mạng, rồi lần nữa khi nó có mạng lại và đòi địa chỉ về. Giờ chỉ còn một lần.
+- **Cài lần đầu, máy thứ nhất không chạy được,** vì Docker Compose bỏ cuộc trong lúc chờ Kafka, mà Kafka thì chờ hai máy kia.
+
+Chưa kiểm tra được trên máy giả lập:
+
+- Độ trễ của mạng thật và giờ lệch nhau: ba máy giả lập dùng chung một đồng hồ, một ổ đĩa và một CPU.
+- Mất điện thật: Kafka trả lời khi ít nhất hai máy có ô trong RAM, chưa chắc đã xuống đĩa. Cả ba máy mất điện cùng một lúc có thể mất vài giây cuối. Nên cắm chúng vào các nguồn điện khác nhau.
+
+Máy vừa có mạng lại còn giữ bức tranh cũ trong khoảng nửa giây. Ai mở trang đúng lúc đó và gặp đúng máy đó có thể thiếu vài ô cho đến khi tải lại trang.
+
 ## Có thể làm tiếp
 
-- Chia cụm ra nhiều máy.
+- Chạy trên ba máy thật.
+- HTTPS.

@@ -1,0 +1,121 @@
+# One of three machines that run the cluster together and survive the loss of any one of them. Every machine
+# runs all of this, and only its file .env differs, see README.md. loadtest/machines.sh tries it out on a
+# single machine.
+# The services use the network of the machine itself. They reach each other under its address, and a firewall
+# such as ufw applies to them. It has to keep everybody else away from all ports but 80: Kafka, Redis and
+# Sentinel ask for no password, and a node believes the client address that nginx tells it.
+name: pixel-canvas-machine
+
+x-machine: &machine
+  network_mode: host
+  # "on-failure" would not start them again after a reboot of the machine.
+  restart: unless-stopped
+
+services:
+  redis:
+    <<: *machine
+    command: start-redis.sh ${ADDRESS} ${MACHINE_1}
+    ports: !reset []
+    volumes:
+      - ./redis/start-redis.sh:/usr/local/bin/start-redis.sh:ro
+
+  sentinel:
+    <<: *machine
+    profiles: [cluster]
+    image: redis:8-alpine
+    command: start-sentinel.sh ${MACHINE_1} ${ADDRESS}
+    volumes:
+      - sentinel-data:/data
+      - ./redis/start-sentinel.sh:/usr/local/bin/start-sentinel.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 26379 sentinel ckquorum canvas | grep -q ^OK"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  kafka:
+    <<: *machine
+    ports: !reset []
+    environment:
+      KAFKA_NODE_ID: ${MACHINE}
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@${MACHINE_1}:9193,2@${MACHINE_2}:9193,3@${MACHINE_3}:9193
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9193 # Alertmanager has 9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://${ADDRESS}:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      # See compose.ha.yml.
+      KAFKA_BROKER_SESSION_TIMEOUT_MS: 3000
+      KAFKA_BROKER_HEARTBEAT_INTERVAL_MS: 500
+
+  # Cannot start before two machines run, because Kafka needs two for a decision, and the first time not before
+  # all three, because the log gets three copies. Until then it keeps trying.
+  app:
+    <<: *machine
+    image: pixel-canvas-machine-app
+    deploy:
+      replicas: 1
+    depends_on: !reset {} # Kafka is not healthy before that, and then "up" on the first machine would fail
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: ${MACHINE_1}:9092,${MACHINE_2}:9092,${MACHINE_3}:9092
+      CANVAS_LOGREPLICAS: 3
+      # The next three: see compose.ha.yml.
+      SPRING_KAFKA_PRODUCER_PROPERTIES_DELIVERY_TIMEOUT_MS: 8000
+      SPRING_DATA_REDIS_SENTINEL_MASTER: canvas
+      SPRING_DATA_REDIS_SENTINEL_NODES: ${MACHINE_1}:26379,${MACHINE_2}:26379,${MACHINE_3}:26379
+      SPRING_DATA_REDIS_LETTUCE_READFROM: upstream
+
+  nginx:
+    <<: *machine
+    build: keepalived
+    image: pixel-canvas-machine-nginx
+    ports: !reset []
+    cap_add: [NET_ADMIN] # to add and remove the shared address
+    environment:
+      ADDRESS: ${ADDRESS}
+      PEERS: ${MACHINE_1} ${MACHINE_2} ${MACHINE_3}
+      SHARED_ADDRESS: ${SHARED_ADDRESS}
+      INTERFACE: ${INTERFACE}
+    depends_on: !reset {} # it can use the nodes of the other machines
+    healthcheck:
+      retries: 45
+
+  # Every machine watches all three, so that somebody is left to tell when one dies. Only one of the
+  # Alertmanagers sends the mail: they tell each other what they have sent.
+  prometheus:
+    restart: unless-stopped
+  grafana:
+    restart: unless-stopped
+  mailpit:
+    restart: unless-stopped
+  redis-exporter:
+    restart: unless-stopped
+  alertmanager:
+    restart: unless-stopped
+    command: >-
+      --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
+      --web.external-url=http://localhost:9093 --cluster.listen-address=0.0.0.0:9094
+      --cluster.advertise-address=${ADDRESS}:9094 --cluster.peer=${MACHINE_1}:9094
+      --cluster.peer=${MACHINE_2}:9094 --cluster.peer=${MACHINE_3}:9094
+    ports:
+      - "${ADDRESS}:9094:9094/tcp"
+      - "${ADDRESS}:9094:9094/udp"
+
+configs:
+  nginx-nodes:
+    content: |
+      server ${MACHINE_1}:8080 fail_timeout=2s;
+      server ${MACHINE_2}:8080 fail_timeout=2s;
+      server ${MACHINE_3}:8080 fail_timeout=2s;
+  app-targets:
+    content: |
+      scrape_configs:
+        - job_name: app
+          metrics_path: /actuator/prometheus
+          static_configs:
+            - targets: ["${MACHINE_1}:8080", "${MACHINE_2}:8080", "${MACHINE_3}:8080"]
+  redis-targets:
+    content: '[{"targets": ["${MACHINE_1}:6379", "${MACHINE_2}:6379", "${MACHINE_3}:6379"]}]'
+  nginx-targets:
+    content: '[{"targets": ["${MACHINE_1}:8081", "${MACHINE_2}:8081", "${MACHINE_3}:8081"]}]'
+
+volumes:
+  sentinel-data:

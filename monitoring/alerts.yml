@@ -24,14 +24,15 @@ groups:
         annotations:
           summary: "Không kiểm tra được CAPTCHA, người mới không tô được"
 
-      # Not urgent, because the other node takes over. A cluster that is starting must not send a mail.
+      # Not urgent, because the others take over. A cluster that is starting must not send a mail.
+      # A dead node may disappear from the list of nodes, but there are always at least two.
       - alert: NodeMissing
-        expr: (count(up{job="app"} == 1) or vector(0)) < 2
+        expr: (count(up{job="app"} == 1) or vector(0)) < clamp_min(count(up{job="app"}), 2)
         for: 1m
         annotations:
-          summary: "Chỉ còn {{ $value }} trong 2 node"
+          summary: "Chỉ còn {{ $value }} node"
 
-      # With two of them nobody notices, but the next failure would take the canvas offline.
+      # With a spare one nobody notices, but the next failure would take the canvas offline.
       - alert: NginxDown
         expr: up{job="nginx"} == 0
         for: 1m # also while the cluster is starting

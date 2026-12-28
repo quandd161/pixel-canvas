@@ -3,6 +3,7 @@ package dev.pixelcanvas.canvas;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Properties;
 import java.util.Set;
 
@@ -74,11 +75,13 @@ class History {
 	 * <li>3 bytes per pixel: position and colour, as in the WebSocket frames
 	 * <li>4 bytes per pixel: time since the first pixel, in units of 100 ms
 	 * </ol>
+	 * Pixels that are in the log twice are left out the second time, like in {@link CanvasReplica}.
 	 */
 	byte[] read(long from, long to) {
 		int capacity = Math.toIntExact(to - from);
 		ByteBuffer packed = ByteBuffer.allocate(capacity * PACKED_BYTES);
 		ByteBuffer times = ByteBuffer.allocate(capacity * Integer.BYTES);
+		Set<ByteBuffer> ids = new HashSet<>();
 		long firstTime = -1;
 		long deadline = System.nanoTime() + TIMEOUT.toNanos();
 		try (Consumer<byte[], byte[]> consumer = consumers.createConsumer(null, null, null, settings)) {
@@ -95,6 +98,9 @@ class History {
 					}
 					if (firstTime < 0) {
 						firstTime = record.timestamp();
+					}
+					if (record.key() != null && !ids.add(ByteBuffer.wrap(record.key()))) {
+						continue;
 					}
 					PixelEvent pixel = PixelEvent.fromBytes(record.value());
 					int value = pixel.index() << 4 | pixel.color();

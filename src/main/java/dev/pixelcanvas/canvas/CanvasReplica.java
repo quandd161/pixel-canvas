@@ -165,6 +165,14 @@ public class CanvasReplica implements SmartLifecycle {
 			if (record.offset() < nextOffset) {
 				return;
 			}
+			nextOffset = record.offset() + 1;
+			notifyAll();
+			// A pixel can be in the log twice: while Kafka replaces a broker, nobody can read what it wrote
+			// last, so another node that is asked again does not know yet. Every node skips the second one.
+			if (record.key() != null
+					&& !recentIds.add(ByteBuffer.wrap(record.key()).getLong(), record.timestamp())) {
+				return;
+			}
 			if (pixel.index() < properties.pixels()) { // the canvas may have been larger once
 				int at = pixel.index() / 2;
 				pixels[at] = (byte) (pixel.index() % 2 == 0 ? pixel.color() << 4 | pixels[at] & 0x0F
@@ -173,11 +181,6 @@ public class CanvasReplica implements SmartLifecycle {
 					heat[properties.heatBlockOf(pixel.index())]++;
 				}
 			}
-			if (record.key() != null) {
-				recentIds.add(ByteBuffer.wrap(record.key()).getLong(), record.timestamp(), System.currentTimeMillis());
-			}
-			nextOffset = record.offset() + 1;
-			notifyAll();
 		}
 		if (record.offset() >= liveFrom) { // the ones before were painted while this node was not running
 			delay.record(Math.max(0, System.currentTimeMillis() - record.timestamp()), TimeUnit.MILLISECONDS);

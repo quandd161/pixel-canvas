@@ -1,4 +1,4 @@
-# The same file for both. Whoever is first takes the shared address, and the other one takes over when it
+# The same file for all of them. Whoever is first takes the shared address, and another one takes over when it
 # has heard nothing for about 1.5 seconds. Then it announces that the address has moved.
 global_defs {
   vrrp_version 3
@@ -16,17 +16,31 @@ vrrp_script nginx_answers {
   rise 2
 }
 
+# With three machines, one that sees none of the others must not have the shared address, just as Kafka and
+# Sentinel do nothing without a majority. It would think that the others are dead and take the address from
+# the machine that works. The price: when two machines die, the last one does not even show the canvas.
+vrrp_script sees_others {
+  script "/usr/local/bin/sees-others.sh ${PEERS}"
+  interval 1
+  timeout 2
+  fall 2
+  rise 2
+}
+
 vrrp_instance canvas {
-  interface eth0
+  interface ${INTERFACE}
   virtual_router_id 77
   advert_int 0.5
   state BACKUP
   priority 100
   nopreempt # the old one stays the spare when it comes back, because every move closes all connections
+  garp_master_refresh 2 # say it again, in case another machine had the address for a moment
   virtual_ipaddress {
-    172.30.77.10/24
+    ${SHARED_ADDRESS}
   }
+  ${UNICAST}
   track_script {
     nginx_answers
+    sees_others
   }
 }

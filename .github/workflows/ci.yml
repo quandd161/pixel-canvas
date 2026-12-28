@@ -41,6 +41,9 @@ jobs:
         run: |
           docker compose --profile cluster --profile monitoring config --quiet
           docker compose -f compose.yml -f compose.ha.yml --profile cluster --profile monitoring config --quiet
+          MACHINE=1 ADDRESS=10.0.0.1 MACHINE_1=10.0.0.1 MACHINE_2=10.0.0.2 MACHINE_3=10.0.0.3 \
+            SHARED_ADDRESS=10.0.0.10/24 INTERFACE=eth0 \
+            docker compose -f compose.yml -f compose.machine.yml --profile cluster --profile monitoring config --quiet
       - name: Alerts
         run: >
           docker run --rm -v "$PWD/monitoring:/monitoring:ro" --entrypoint promtool
@@ -53,7 +56,7 @@ jobs:
       - name: Dashboard
         run: jq empty monitoring/grafana/dashboards/*.json
       - name: Scripts
-        run: shellcheck loadtest/*.sh keepalived/*.sh
+        run: shellcheck loadtest/*.sh keepalived/*.sh redis/*.sh
       - name: Workflows
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 
@@ -89,3 +92,29 @@ jobs:
       - name: Logs
         if: failure()
         run: docker compose ps --all; docker compose logs --tail 200
+
+  # The same with three pretended machines, which lose everything that runs on them at once.
+  machines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+      - run: ./mvnw --batch-mode --no-transfer-progress package -DskipTests
+      - name: Start three machines
+        run: loadtest/machines.sh up
+      - name: The power of a machine fails
+        run: loadtest/failover.sh machine-1 kill
+      - name: Two machines cannot reach the third, but users can
+        run: loadtest/failover.sh machine-2 split
+      - name: Logs
+        if: failure()
+        run: |
+          for n in 1 2 3; do
+            loadtest/machines.sh compose "$n" ps --all || true
+            loadtest/machines.sh compose "$n" logs --tail 200 || true
+          done

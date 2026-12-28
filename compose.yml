@@ -79,6 +79,9 @@ services:
       - "127.0.0.1:8090:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    configs:
+      - source: nginx-nodes
+        target: /etc/nginx/nodes.conf
     ulimits:
       nofile: 65536
     depends_on:
@@ -106,6 +109,8 @@ services:
     configs:
       - source: redis-targets
         target: /etc/prometheus/redis-targets.json
+      - source: app-targets
+        target: /etc/prometheus/app.yml
       - source: nginx-targets
         target: /etc/prometheus/nginx-targets.json
     mem_limit: 512m
@@ -186,6 +191,20 @@ services:
     mem_limit: 64m
 
 configs:
+  nginx-nodes:
+    content: server app:8080 resolve fail_timeout=2s; # every replica, also those that start later
+  # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and
+  # with it from here, so "up == 0" does not last. That is why the alert counts the nodes.
+  app-targets:
+    content: |
+      scrape_configs:
+        - job_name: app
+          metrics_path: /actuator/prometheus
+          dns_sd_configs:
+            - names: [app]
+              type: A
+              port: 8080
+              refresh_interval: 5s
   redis-targets:
     content: '[{"targets": ["redis:6379"]}]'
   nginx-targets:

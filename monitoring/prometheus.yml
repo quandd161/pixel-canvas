@@ -2,6 +2,10 @@ global:
   scrape_interval: 5s # short, because a failover takes only a few seconds
   evaluation_interval: 5s
 
+# How to find the nodes differs between the compose files.
+scrape_config_files:
+  - app.yml
+
 rule_files:
   - alerts.yml
 
@@ -11,26 +15,16 @@ alerting:
         - targets: [alertmanager:9093]
 
 scrape_configs:
-  # Every node on its own, not through the load balancer. A node that dies soon disappears from DNS, and
-  # with it from here, so "up == 0" does not last. That is why the alert counts the nodes.
-  - job_name: app
-    metrics_path: /actuator/prometheus
-    dns_sd_configs:
-      - names: [app]
-        type: A
-        port: 8080
-        refresh_interval: 5s
-
   - job_name: alertmanager
     static_configs:
       - targets: [alertmanager:9093]
 
-  # The list differs between compose.yml and compose.ha.yml, like the one of Redis.
+  # The list differs too, like the one of Redis.
   - job_name: nginx
     file_sd_configs:
       - files: [/etc/prometheus/nginx-targets.json]
 
-  # One exporter asks every Redis. The list differs between compose.yml and compose.ha.yml.
+  # One exporter asks every Redis.
   - job_name: redis
     metrics_path: /scrape
     file_sd_configs:

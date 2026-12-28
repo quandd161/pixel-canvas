@@ -4,7 +4,12 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Map;
 
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.IntegerSerializer;
+import org.apache.kafka.common.serialization.LongSerializer;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.kafka.KafkaContainer;
@@ -77,6 +82,48 @@ class ResendTests {
 			client.place(5, 5, 1, 42);
 			assertConfirmed(client, 42);
 			assertPaintedTwiceInAll(node);
+		}
+	}
+
+	/** It gets there twice when a node cannot see yet that another one has already written it. */
+	@Test
+	void aPixelThatIsInTheLogTwiceIsPaintedOnce() throws Exception {
+		try (ExtraNode node = new ExtraNode(redis, kafka, "--canvas.key-prefix=twice", "--canvas.cooldown=0s")) {
+			try (KafkaProducer<Long, Integer> log = new KafkaProducer<>(
+					Map.of("bootstrap.servers", kafka.getBootstrapServers()), new LongSerializer(),
+					new IntegerSerializer())) {
+				int at = 5 * TestClient.WIDTH + 5;
+				log.send(new ProducerRecord<>("twice-pixels", 42L, at << 4 | 1));
+				log.send(new ProducerRecord<>("twice-pixels", 43L, at << 4 | 2));
+				log.send(new ProducerRecord<>("twice-pixels", 42L, at << 4 | 1));
+				log.send(new ProducerRecord<>("twice-pixels", 44L, 7)).get();
+			}
+			assertSecondOneIsSkipped(node);
+		}
+		// Rebuilds the canvas from the log alone.
+		redis.execInContainer("redis-cli", "del", "twice:checkpoint:2");
+		try (ExtraNode node = new ExtraNode(redis, kafka, "--canvas.key-prefix=twice", "--canvas.cooldown=0s")) {
+			assertSecondOneIsSkipped(node);
+		}
+	}
+
+	private static void assertSecondOneIsSkipped(ExtraNode node) throws Exception {
+		for (int i = 0; ExtraNode.colorAt(node.port(), 0, 0) != 7; i++) {
+			assertThat(i).as("tries").isLessThan(50);
+			Thread.sleep(100);
+		}
+		assertThat(ExtraNode.colorAt(node.port(), 5, 5)).isEqualTo(2);
+		JsonMapper json = new JsonMapper();
+		assertThat(json.readTree(get(node, "/api/heatmap")).path("counts").get(0).asInt()).isEqualTo(3);
+		String id = json.readTree(get(node, "/api/history")).path("id").asString();
+		assertThat(get(node, "/api/history/" + id + "/0")).hasSize(8 + 3 * 7);
+	}
+
+	private static byte[] get(ExtraNode node, String path) throws Exception {
+		try (HttpClient http = HttpClient.newHttpClient()) {
+			return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + node.port() + path)).build(),
+					HttpResponse.BodyHandlers.ofByteArray())
+				.body();
 		}
 	}
 
